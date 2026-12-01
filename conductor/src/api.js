@@ -20,13 +20,20 @@ function resolveApiBase() {
 const BASE = resolveApiBase();
 
 async function request(path, options = {}) {
-  const response = await fetch(`${BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-    ...options,
-  });
+  let response;
+  try {
+    response = await fetch(`${BASE}${path}`, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+      },
+      ...options,
+    });
+  } catch (err) {
+    const error = new Error('Network error. No internet access.');
+    error.cause = err;
+    throw error;
+  }
 
   let data = null;
   const text = await response.text();
@@ -57,6 +64,10 @@ export const api = {
       const response = await fetch(`${BASE}/api/health`, { signal: controller.signal });
       if (!response.ok) throw new Error(`Health failed (${response.status})`);
       return true;
+    } catch (err) {
+      const error = new Error('Network error. No internet access.');
+      error.cause = err;
+      throw error;
     } finally {
       clearTimeout(timer);
     }

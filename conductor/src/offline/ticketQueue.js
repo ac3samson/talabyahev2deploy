@@ -2,9 +2,53 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const QUEUE_KEY = 'talabyahe_offline_ticket_queue';
 const FARE_CACHE_PREFIX = 'talabyahe_fare_cache:';
+const TICKET_SEQ_KEY = 'talabyahe_next_ticket_seq';
+const PENDING_RECEIPT_KEY = 'talabyahe_pending_receipt';
 
 export function isLocalTicketId(id) {
   return String(id || '').startsWith('LOCAL-');
+}
+
+export function isPendingOfflineTicket(ticket) {
+  if (!ticket) return false;
+  return !!ticket.pendingSync || isLocalTicketId(ticket.id);
+}
+
+export function parseTicketSeq(id) {
+  const match = String(id || '').match(/^TKT-(\d+)$/i);
+  return match ? Number(match[1]) : null;
+}
+
+export async function noteTicketIdUsed(id) {
+  const n = parseTicketSeq(id);
+  if (n == null) return;
+  try {
+    const raw = await AsyncStorage.getItem(TICKET_SEQ_KEY);
+    const current = Number(raw) || 1001;
+    if (n >= current) {
+      await AsyncStorage.setItem(TICKET_SEQ_KEY, String(n + 1));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/** Allocate a real TKT-#### id for offline issue (synced to server with same id). */
+export async function allocateTicketId(knownIds = []) {
+  let seq = 1001;
+  try {
+    const raw = await AsyncStorage.getItem(TICKET_SEQ_KEY);
+    if (raw != null && Number.isFinite(Number(raw))) seq = Number(raw);
+  } catch {
+    // ignore
+  }
+  for (const id of knownIds) {
+    const n = parseTicketSeq(id);
+    if (n != null && n >= seq) seq = n + 1;
+  }
+  const ticketId = `TKT-${String(seq).padStart(4, '0')}`;
+  await AsyncStorage.setItem(TICKET_SEQ_KEY, String(seq + 1));
+  return ticketId;
 }
 
 export async function loadTicketQueue() {
@@ -28,9 +72,22 @@ export async function enqueueTicket(payload) {
   return queue;
 }
 
-export async function removeQueuedTicket(localId) {
+export async function updateQueuedPrintCount(ticketId, printCount) {
   const queue = await loadTicketQueue();
-  const next = queue.filter((item) => item.localId !== localId);
+  let changed = false;
+  const next = queue.map((item) => {
+    const id = item.id || item.localId;
+    if (id !== ticketId) return item;
+    changed = true;
+    return { ...item, printCount: Number(printCount) || 0 };
+  });
+  if (changed) await saveTicketQueue(next);
+  return next;
+}
+
+export async function removeQueuedTicket(ticketId) {
+  const queue = await loadTicketQueue();
+  const next = queue.filter((item) => (item.id || item.localId) !== ticketId);
   await saveTicketQueue(next);
   return next;
 }
@@ -82,6 +139,7 @@ export function lookupCachedFare(cache, from, to, discountType = 'none') {
   return { baseFare: Number(regular), passengerFare: Number(discounted) };
 }
 
+/** @deprecated Prefer allocateTicketId — kept for old queued LOCAL- items */
 export function makeLocalTicketId() {
   return `LOCAL-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 }
@@ -94,4 +152,25 @@ export function formatLocalTime() {
       timeZone: 'Asia/Manila',
     })
     .replace(/[\u00A0\u202F\u2009\u2007]/g, ' ');
+}
+
+export async function loadPendingReceipt() {
+  try {
+    const raw = await AsyncStorage.getItem(PENDING_RECEIPT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function savePendingReceipt(payload) {
+  if (!payload?.ticket?.id) {
+    await AsyncStorage.removeItem(PENDING_RECEIPT_KEY);
+    return;
+  }
+  await AsyncStorage.setItem(PENDING_RECEIPT_KEY, JSON.stringify(payload));
+}
+
+export async function clearPendingReceipt() {
+  await AsyncStorage.removeItem(PENDING_RECEIPT_KEY);
 }

@@ -4,17 +4,24 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
 import { api } from '../api';
 import {
+  allocateTicketId,
+  clearPendingReceipt,
   clearTicketQueue,
   enqueueTicket,
   formatLocalTime,
   isLocalTicketId,
+  isPendingOfflineTicket,
   loadFareCache,
+  loadPendingReceipt,
   loadTicketQueue,
   lookupCachedFare,
-  makeLocalTicketId,
+  noteTicketIdUsed,
   saveFareCache,
+  savePendingReceipt,
   saveTicketQueue,
+  updateQueuedPrintCount,
 } from '../offline/ticketQueue';
+import { roundMoney } from '../utils/money';
 
 const TripContext = createContext(null);
 const STORAGE_KEY = 'talabyahe_trip_data';
@@ -38,10 +45,10 @@ function normalizeTrip(trip) {
 
 function normalizeTickets(list) {
   return (list || []).map((ticket) => {
-    const baggageFee = Number(ticket.baggageFee || 0);
-    const totalFare = Number(ticket.fare || 0);
-    const passengerFare = Math.max(0, totalFare - baggageFee);
-    const baseFare = Number(ticket.baseFare ?? passengerFare);
+    const baggageFee = roundMoney(ticket.baggageFee || 0);
+    const totalFare = roundMoney(ticket.fare || 0);
+    const passengerFare = roundMoney(Math.max(0, totalFare - baggageFee));
+    const baseFare = roundMoney(ticket.baseFare ?? passengerFare);
     return {
       id: ticket.id,
       from: ticket.from,
@@ -69,10 +76,10 @@ function normalizeTickets(list) {
 }
 
 function mapCreatedTicket(created, extras = {}) {
-  const baggage = Number(created.baggageFee || extras.baggageFee || 0);
-  const totalAmount = Number(created.fare);
-  const passengerAmount = Math.max(0, totalAmount - baggage);
-  const regular = Number(created.baseFare ?? passengerAmount);
+  const baggage = roundMoney(created.baggageFee || extras.baggageFee || 0);
+  const totalAmount = roundMoney(created.fare);
+  const passengerAmount = roundMoney(Math.max(0, totalAmount - baggage));
+  const regular = roundMoney(created.baseFare ?? passengerAmount);
   const applied = !!created.discountApplied;
   const computedPercent =
     applied && regular > 0 ? Math.round((1 - passengerAmount / regular) * 100) : 0;
@@ -81,7 +88,7 @@ function mapCreatedTicket(created, extras = {}) {
     from: created.from,
     to: created.to,
     fare: totalAmount,
-    baseFare: created.baseFare ?? passengerAmount,
+    baseFare: regular,
     discountApplied: applied,
     discountPercent: applied ? extras.discountPercent ?? computedPercent ?? 20 : 0,
     discountType: applied ? extras.discountType || created.discountType || null : null,
@@ -107,6 +114,7 @@ export function TripProvider({ children }) {
   const [isOffline, setIsOffline] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [syncingQueue, setSyncingQueue] = useState(false);
+  const [pendingReceipt, setPendingReceipt] = useState(null);
   const appState = useRef(AppState.currentState);
   const conductorRef = useRef(null);
   const activeTripRef = useRef(null);
@@ -160,13 +168,17 @@ export function TripProvider({ children }) {
     if (data?.trip?.status === 'Active') {
       setActiveTrip(normalizeTrip(data.trip));
       setTickets((prev) => {
-        const localPending = prev.filter((t) => isLocalTicketId(t.id));
-        return [...localPending, ...normalizeTickets(data.tickets)];
+        const localPending = prev.filter((t) => isPendingOfflineTicket(t));
+        const serverTickets = normalizeTickets(data.tickets);
+        for (const t of serverTickets) noteTicketIdUsed(t.id);
+        const serverIds = new Set(serverTickets.map((t) => t.id));
+        const stillPending = localPending.filter((t) => !serverIds.has(t.id));
+        return [...stillPending, ...serverTickets];
       });
       return data.trip;
     }
     setActiveTrip(null);
-    setTickets((prev) => prev.filter((t) => isLocalTicketId(t.id)));
+    setTickets((prev) => prev.filter((t) => isPendingOfflineTicket(t)));
     return null;
   }, []);
 
@@ -219,25 +231,33 @@ export function TripProvider({ children }) {
       const remaining = [];
       for (const item of queue) {
         try {
-          const created = await api.tickets.create({
+          const clientId = item.id || item.localId;
+          const payload = {
             tripId: item.tripId,
             from: item.from,
             to: item.to,
-            fare: item.fare,
-            baseFare: item.baseFare,
+            fare: roundMoney(item.fare),
+            baseFare: roundMoney(item.baseFare),
             discountApplied: !!item.discountApplied,
             discountType: item.discountApplied ? item.discountType || null : null,
-            baggageFee: item.baggageFee || 0,
-          });
+            baggageFee: roundMoney(item.baggageFee || 0),
+            printCount: Math.max(0, Number(item.printCount || 0)),
+          };
+          if (clientId && !isLocalTicketId(clientId)) {
+            payload.id = clientId;
+          }
+          const created = await api.tickets.create(payload);
           const mapped = mapCreatedTicket(created, {
             discountPercent: item.discountPercent,
             discountType: item.discountType,
             baggageFee: item.baggageFee,
-            printCount: item.printCount || 0,
+            printCount: item.printCount || created.printCount || 0,
           });
+          await noteTicketIdUsed(mapped.id);
           setTickets((prev) => {
-            const withoutLocal = prev.filter((t) => t.id !== item.localId);
-            if (withoutLocal.some((t) => t.id === mapped.id)) return withoutLocal;
+            const withoutLocal = prev.filter(
+              (t) => t.id !== item.localId && t.id !== item.id && t.id !== mapped.id,
+            );
             return [mapped, ...withoutLocal];
           });
           flushed += 1;
@@ -362,7 +382,15 @@ export function TripProvider({ children }) {
           const data = JSON.parse(cashierRaw);
           if (data.cashier) setCashier(data.cashier);
         }
-        if (!cancelled) await refreshQueueCount();
+        if (!cancelled) {
+          await refreshQueueCount();
+          const pending = await loadPendingReceipt();
+          if (pending?.ticket?.id && Number(pending.printCount || 0) <= 0) {
+            setPendingReceipt(pending);
+          } else if (pending?.ticket?.id) {
+            await clearPendingReceipt();
+          }
+        }
       } catch {
         // Corrupt session — start clean.
       } finally {
@@ -493,7 +521,7 @@ export function TripProvider({ children }) {
   const startTrip = async ({ routeId, busId, onPending }) => {
     if (!conductor?.id) throw new Error('Sign in before starting a trip');
     const online = await probeConnectivity();
-    if (!online) throw new Error('Internet is required to start a trip');
+    if (!online) throw new Error('Network error. No internet access.');
 
     const requested = await api.trips.start({
       routeId,
@@ -552,7 +580,7 @@ export function TripProvider({ children }) {
     baggageFee = 0,
   }) => {
     if (!activeTrip?.id) throw new Error('Start a trip before issuing tickets');
-    const baggage = Math.max(0, Number(baggageFee || 0));
+    const baggage = roundMoney(Math.max(0, Number(baggageFee || 0)));
     const online = await probeConnectivity();
 
     if (!online) {
@@ -566,14 +594,17 @@ export function TripProvider({ children }) {
       if (!cached && (baseFare == null || fare == null)) {
         throw new Error('No cached fare for this segment. Connect once to load fares, then try again.');
       }
-      const passengerFare = Number(
+      const passengerFare = roundMoney(
         fare != null ? Number(fare) - baggage : cached.passengerFare,
       );
-      const regular = Number(baseFare ?? cached?.baseFare ?? passengerFare);
-      const total = passengerFare + baggage;
-      const localId = makeLocalTicketId();
+      const regular = roundMoney(baseFare ?? cached?.baseFare ?? passengerFare);
+      const total = roundMoney(passengerFare + baggage);
+      const ticketId = await allocateTicketId([
+        ...tickets.map((t) => t.id),
+        ...(await loadTicketQueue()).map((q) => q.id || q.localId),
+      ]);
       const ticket = {
-        id: localId,
+        id: ticketId,
         from,
         to,
         fare: total,
@@ -590,7 +621,8 @@ export function TripProvider({ children }) {
         pendingSync: true,
       };
       await enqueueTicket({
-        localId,
+        id: ticketId,
+        localId: ticketId,
         tripId: activeTrip.id,
         from,
         to,
@@ -611,8 +643,8 @@ export function TripProvider({ children }) {
       tripId: activeTrip.id,
       from,
       to,
-      fare,
-      baseFare: baseFare ?? Math.max(0, Number(fare) - baggage),
+      fare: roundMoney(fare),
+      baseFare: roundMoney(baseFare ?? Math.max(0, Number(fare) - baggage)),
       discountApplied: !!discountApplied,
       discountType: discountApplied ? discountType || null : null,
       baggageFee: baggage,
@@ -622,22 +654,60 @@ export function TripProvider({ children }) {
       discountType,
       baggageFee: baggage,
     });
+    await noteTicketIdUsed(ticket.id);
     rememberFareLookup(
       activeTrip.routeId,
       from,
       to,
       discountApplied ? discountType : 'none',
       ticket.baseFare,
-      Math.max(0, Number(ticket.fare) - Number(ticket.baggageFee || 0)),
+      roundMoney(Math.max(0, Number(ticket.fare) - Number(ticket.baggageFee || 0))),
     ).catch(() => {});
     setTickets((prev) => [ticket, ...prev]);
     return ticket;
   };
 
+  const rememberPendingReceipt = useCallback(async (ticket, printCount = 0) => {
+    if (!ticket?.id) return;
+    const payload = { ticket, printCount: Number(printCount) || 0 };
+    if (payload.printCount > 0) {
+      await clearPendingReceipt();
+      setPendingReceipt(null);
+      return;
+    }
+    await savePendingReceipt(payload);
+    setPendingReceipt(payload);
+  }, []);
+
+  const clearRememberedReceipt = useCallback(async () => {
+    await clearPendingReceipt();
+    setPendingReceipt(null);
+  }, []);
+
+  const recordTicketPrint = useCallback(async (ticketId, nextCount) => {
+    const count = Math.max(0, Number(nextCount) || 0);
+    setTickets((prev) =>
+      prev.map((t) => (t.id === ticketId ? { ...t, printCount: count } : t)),
+    );
+    await updateQueuedPrintCount(ticketId, count);
+    if (count > 0) {
+      await clearPendingReceipt();
+      setPendingReceipt(null);
+    } else {
+      setPendingReceipt((prev) => {
+        if (!prev?.ticket || prev.ticket.id !== ticketId) return prev;
+        const updated = { ...prev, printCount: count, ticket: { ...prev.ticket, printCount: count } };
+        savePendingReceipt(updated);
+        return updated;
+      });
+    }
+    return count;
+  }, []);
+
   const endTrip = async ({ onPending } = {}) => {
     if (!activeTrip?.id) return;
     const online = await probeConnectivity();
-    if (!online) throw new Error('Internet is required to end a trip');
+    if (!online) throw new Error('Network error. No internet access.');
     const queue = await loadTicketQueue();
     if (queue.length) {
       const result = await flushTicketQueue();
@@ -750,6 +820,10 @@ export function TripProvider({ children }) {
         rememberFareLookup,
         loadFareCache,
         lookupCachedFare,
+        pendingReceipt,
+        rememberPendingReceipt,
+        clearRememberedReceipt,
+        recordTicketPrint,
       }}
     >
       {children}

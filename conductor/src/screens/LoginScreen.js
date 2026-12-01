@@ -14,6 +14,7 @@ import {
 import { colors, spacing, fonts } from '../theme';
 import { api } from '../api';
 import { useTrip } from '../context/TripContext';
+import { toUserError } from '../utils/networkError';
 
 export default function LoginScreen({ navigation }) {
   const { adoptConductor } = useTrip();
@@ -43,8 +44,9 @@ export default function LoginScreen({ navigation }) {
       await adoptConductor(result.conductor);
       navigation.replace('Home', { conductor: result.conductor });
     } catch (err) {
-      setError(err.message || 'Invalid employee ID or password');
-      Alert.alert('Sign in failed', err.message || 'Invalid employee ID or password');
+      const message = toUserError(err, 'Invalid employee ID or password');
+      setError(message);
+      Alert.alert('Sign in failed', message);
     } finally {
       setLoading(false);
     }

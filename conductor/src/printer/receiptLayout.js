@@ -52,7 +52,9 @@ function formatDate(value) {
 }
 
 function money(amount) {
-  return `P${Number(amount ?? 0)}`;
+  const n = Number(amount ?? 0);
+  const rounded = Math.round((n + Number.EPSILON) * 100) / 100;
+  return `P${rounded.toFixed(2)}`;
 }
 
 function headerLines() {

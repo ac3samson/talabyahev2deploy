@@ -12,6 +12,8 @@ import {
 import { useFocusEffect } from '@react-navigation/native';
 import { colors, spacing, fonts } from '../theme';
 import { api } from '../api';
+import { useTrip } from '../context/TripContext';
+import { formatPeso } from '../utils/money';
 import PrinterPickerModal from '../components/PrinterPickerModal';
 import {
   getSavedPrinter,
@@ -29,6 +31,7 @@ function friendlyPrintMessage() {
 
 export default function ReceiptScreen({ route, navigation }) {
   const { ticket } = route.params;
+  const { rememberPendingReceipt, clearRememberedReceipt, recordTicketPrint, isOffline } = useTrip();
   const [printing, setPrinting] = useState(false);
   const [printCount, setPrintCount] = useState(Number(ticket?.printCount || 0));
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -39,6 +42,12 @@ export default function ReceiptScreen({ route, navigation }) {
   const printLimitReached = printCount >= MAX_PRINTS;
   const canLeave = printCount > 0 && !printing;
   const printLabel = printCount === 0 ? 'Print' : 'Reprint';
+
+  useEffect(() => {
+    if (ticket?.id && printCount <= 0) {
+      rememberPendingReceipt(ticket, 0);
+    }
+  }, [ticket?.id]);
 
   useEffect(() => {
     navigation.setOptions({
@@ -63,15 +72,17 @@ export default function ReceiptScreen({ route, navigation }) {
     }, []),
   );
 
-  const leaveToHome = () => {
+  const leaveToHome = async () => {
     if (!canLeave) return;
     allowLeaveRef.current = true;
+    await clearRememberedReceipt();
     navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
   };
 
-  const leaveToIssueTicket = () => {
+  const leaveToIssueTicket = async () => {
     if (!canLeave) return;
     allowLeaveRef.current = true;
+    await clearRememberedReceipt();
     navigation.replace('IssueTicket');
   };
 
@@ -108,17 +119,17 @@ export default function ReceiptScreen({ route, navigation }) {
     try {
       await printTicket(ticket, printer);
       await savePrinter(printer);
-      const isLocal = String(ticket.id || '').startsWith('LOCAL-');
-      if (isLocal) {
-        setPrintCount((count) => Math.min(count + 1, MAX_PRINTS));
-      } else {
+      let nextCount = Math.min(printCount + 1, MAX_PRINTS);
+      if (!isOffline && !ticket.pendingSync) {
         try {
           const updated = await api.tickets.recordPrint(ticket.id);
-          setPrintCount(Math.min(Number(updated.printCount || printCount + 1), MAX_PRINTS));
+          nextCount = Math.min(Number(updated.printCount || nextCount), MAX_PRINTS);
         } catch {
-          setPrintCount((count) => Math.min(count + 1, MAX_PRINTS));
+          // Keep local increment; sync later if needed.
         }
       }
+      setPrintCount(nextCount);
+      await recordTicketPrint(ticket.id, nextCount);
       Alert.alert('Ticket Sent', 'Receipt successfully printed.');
     } catch {
       Alert.alert('Print Error', friendlyPrintMessage(), [
@@ -209,16 +220,16 @@ export default function ReceiptScreen({ route, navigation }) {
           </View>
           {ticket.discountApplied && (
             <>
-              <View style={styles.row}>
-                <Text style={styles.rowLabel}>Regular fare</Text>
-                <Text style={styles.rowValue}>₱{ticket.baseFare}</Text>
-              </View>
-              <View style={styles.row}>
-                <Text style={styles.rowLabel}>Discount</Text>
-                <Text style={styles.discountValue}>
-                  {ticket.discountPercent}%{ticket.discountType ? ` (${ticket.discountType})` : ''}
-                </Text>
-              </View>
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>Regular fare</Text>
+            <Text style={styles.rowValue}>₱{formatPeso(ticket.baseFare)}</Text>
+          </View>
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>Discount</Text>
+            <Text style={styles.discountValue}>
+              {ticket.discountPercent}%{ticket.discountType ? ` (${ticket.discountType})` : ''}
+            </Text>
+          </View>
             </>
           )}
           {Number(ticket.baggageFee || 0) > 0 ? (
@@ -226,22 +237,22 @@ export default function ReceiptScreen({ route, navigation }) {
               <View style={styles.row}>
                 <Text style={styles.rowLabel}>Fare</Text>
                 <Text style={styles.rowValue}>
-                  ₱{Math.max(0, Number(ticket.fare || 0) - Number(ticket.baggageFee || 0))}
+                  ₱{formatPeso(Math.max(0, Number(ticket.fare || 0) - Number(ticket.baggageFee || 0)))}
                 </Text>
               </View>
               <View style={styles.row}>
                 <Text style={styles.rowLabel}>Baggage</Text>
-                <Text style={styles.rowValue}>₱{ticket.baggageFee}</Text>
+                <Text style={styles.rowValue}>₱{formatPeso(ticket.baggageFee)}</Text>
               </View>
               <View style={styles.fareRow}>
                 <Text style={styles.fareLabel}>Total</Text>
-                <Text style={styles.fareValue}>₱{ticket.fare}</Text>
+                <Text style={styles.fareValue}>₱{formatPeso(ticket.fare)}</Text>
               </View>
             </>
           ) : (
             <View style={styles.fareRow}>
               <Text style={styles.fareLabel}>TOTAL FARE</Text>
-              <Text style={styles.fareValue}>₱{ticket.fare}</Text>
+              <Text style={styles.fareValue}>₱{formatPeso(ticket.fare)}</Text>
             </View>
           )}
         </View>

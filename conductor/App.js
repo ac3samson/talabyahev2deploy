@@ -28,7 +28,7 @@ import { colors, fonts } from './src/theme';
 const Stack = createNativeStackNavigator();
 
 function RootNavigator() {
-  const { sessionReady, conductor, inspector, cashier } = useTrip();
+  const { sessionReady, conductor, inspector, cashier, pendingReceipt } = useTrip();
 
   if (!sessionReady) {
     return (
@@ -39,13 +39,20 @@ function RootNavigator() {
     );
   }
 
+  const needsReceipt =
+    !!conductor &&
+    !!pendingReceipt?.ticket?.id &&
+    Number(pendingReceipt.printCount || 0) <= 0;
+
   const initialRouteName = cashier
     ? 'Remittance'
     : inspector
       ? 'InspectorInspect'
-      : conductor
-        ? 'Home'
-        : 'Login';
+      : needsReceipt
+        ? 'Receipt'
+        : conductor
+          ? 'Home'
+          : 'Login';
 
   return (
     <Stack.Navigator
@@ -79,6 +86,11 @@ function RootNavigator() {
       <Stack.Screen
         name="Receipt"
         component={ReceiptScreen}
+        initialParams={
+          needsReceipt
+            ? { ticket: { ...pendingReceipt.ticket, printCount: pendingReceipt.printCount || 0 } }
+            : undefined
+        }
         options={{
           title: 'Digital Receipt',
           headerBackVisible: false,

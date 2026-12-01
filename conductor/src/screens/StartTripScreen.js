@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, spacing, fonts } from '../theme';
 import { useTrip } from '../context/TripContext';
 import { api } from '../api';
+import { toUserError } from '../utils/networkError';
 
 export default function StartTripScreen({ navigation }) {
   const { startTrip } = useTrip();
@@ -40,7 +41,7 @@ export default function StartTripScreen({ navigation }) {
         setError('');
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || 'Could not load routes and buses');
+        if (!cancelled) setError(toUserError(err, 'Could not load routes and buses'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -69,7 +70,7 @@ export default function StartTripScreen({ navigation }) {
       });
       navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
     } catch (err) {
-      Alert.alert('Could Not Start Trip', err.message || 'Try again');
+      Alert.alert('Could Not Start Trip', toUserError(err, 'Try again'));
     } finally {
       setStarting(false);
       setWaitingApproval(false);

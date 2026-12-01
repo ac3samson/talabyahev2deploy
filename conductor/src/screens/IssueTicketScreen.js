@@ -16,6 +16,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, fonts } from '../theme';
 import { useTrip } from '../context/TripContext';
 import { api } from '../api';
+import { roundMoney } from '../utils/money';
 
 const DISCOUNT_OPTIONS = [
   { value: 'none', label: 'No discount' },
@@ -211,22 +212,22 @@ export default function IssueTicketScreen({ navigation }) {
   ]);
 
   const passengerFare = useMemo(() => {
-    if (!discountApplied) return baseFare;
-    return discountedFare;
+    if (!discountApplied) return baseFare == null ? null : roundMoney(baseFare);
+    return discountedFare == null ? null : roundMoney(discountedFare);
   }, [baseFare, discountedFare, discountApplied]);
 
   const baggageFee = useMemo(() => {
     if (!baggageEnabled) return 0;
     const parsed = Number(String(baggageAmount).replace(/,/g, ''));
     if (!Number.isFinite(parsed) || parsed <= 0) return null;
-    return parsed;
+    return roundMoney(parsed);
   }, [baggageEnabled, baggageAmount]);
 
   const finalFare = useMemo(() => {
     if (passengerFare == null) return null;
-    if (!baggageEnabled) return passengerFare;
+    if (!baggageEnabled) return roundMoney(passengerFare);
     if (baggageFee == null) return null;
-    return Number(passengerFare) + Number(baggageFee);
+    return roundMoney(Number(passengerFare) + Number(baggageFee));
   }, [passengerFare, baggageEnabled, baggageFee]);
 
   const discountPercent = useMemo(() => {
@@ -269,7 +270,7 @@ export default function IssueTicketScreen({ navigation }) {
             {syncingQueue
               ? `Syncing ${pendingSyncCount} offline ticket(s)…`
               : isOffline
-                ? 'Offline mode — tickets will sync when connected'
+                ? 'You are offline — connect to the internet to sync to the server'
                 : `${pendingSyncCount} ticket(s) waiting to sync`}
           </Text>
         </View>

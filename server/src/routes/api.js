@@ -1857,7 +1857,8 @@ router.get(
 router.post(
   '/tickets',
   asyncHandler(async (req, res) => {
-    const { tripId, from, to, fare, baseFare, discountApplied, discountType, baggageFee } = req.body ?? {};
+    const { tripId, from, to, fare, baseFare, discountApplied, discountType, baggageFee, id, printCount } =
+      req.body ?? {};
     if (!tripId || !from || !to || fare == null) {
       return res.status(400).json({ error: 'tripId, from, to, and fare are required' });
     }
@@ -1871,6 +1872,8 @@ router.post(
     }
     const savedDiscountType = applied ? normalizedDiscountType : null;
     const savedBaggageFee = Math.max(0, Number(baggageFee || 0));
+    const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+    const savedPrintCount = Math.min(3, Math.max(0, Number(printCount || 0)));
 
     const { rows: tripRows } = await query(
       `SELECT t.id, t.route_id, t.bus_id, t.conductor_id, t.conductor_name, t.status
@@ -1891,31 +1894,46 @@ router.post(
       return res.status(404).json({ error: 'Conductor not found' });
     }
 
-    const { rows: next } = await query(`
-      SELECT 'TKT-' || LPAD((COALESCE(MAX(SUBSTRING(id FROM 5)::int), 1000) + 1)::text, 4, '0') AS id
-      FROM tickets
-      WHERE id ~ '^TKT-[0-9]+$'
-    `);
+    let ticketId = null;
+    const requestedId = String(id || '').trim().toUpperCase();
+    if (requestedId) {
+      if (!/^TKT-\d+$/.test(requestedId)) {
+        return res.status(400).json({ error: 'id must look like TKT-1001' });
+      }
+      const existing = await query(`SELECT id FROM tickets WHERE id = $1`, [requestedId]);
+      if (existing.rows[0]) {
+        return res.status(409).json({ error: 'Ticket id already exists' });
+      }
+      ticketId = requestedId;
+    } else {
+      const { rows: next } = await query(`
+        SELECT 'TKT-' || LPAD((COALESCE(MAX(SUBSTRING(id FROM 5)::int), 1000) + 1)::text, 4, '0') AS id
+        FROM tickets
+        WHERE id ~ '^TKT-[0-9]+$'
+      `);
+      ticketId = next[0].id;
+    }
 
     const { rows } = await query(
       `INSERT INTO tickets
          (id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied, discount_type, baggage_fee, conductor_name, bus_id, print_count)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
                  discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id`,
       [
-        next[0].id,
+        ticketId,
         tripId,
         trip.route_id,
         from,
         to,
-        Number(fare),
-        baseFare == null ? Number(fare) - savedBaggageFee : Number(baseFare),
+        round2(fare),
+        round2(baseFare == null ? Number(fare) - savedBaggageFee : Number(baseFare)),
         applied,
         savedDiscountType,
-        savedBaggageFee,
+        round2(savedBaggageFee),
         trip.conductor_name,
         trip.bus_id,
+        savedPrintCount,
       ],
     );
 
