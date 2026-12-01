@@ -289,8 +289,9 @@ export function TripProvider({ children }) {
   const probeConnectivity = useCallback(async () => {
     try {
       const state = await NetInfo.fetch();
-      const netUp = state.isConnected !== false && state.isInternetReachable !== false;
-      if (!netUp) {
+      // Only trust an explicit disconnect. Android often reports
+      // isInternetReachable as null/false even when the API is reachable.
+      if (state.isConnected === false) {
         setIsOffline(true);
         return false;
       }
@@ -416,16 +417,21 @@ export function TripProvider({ children }) {
 
   useEffect(() => {
     const wakeAndFlush = async () => {
-      // Render free tier can cold-start; retry once before staying offline.
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      // Render free tier can cold-start; retry a few times before staying offline.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           await api.health();
           setIsOffline(false);
-          await flushTicketQueue();
+          const result = await flushTicketQueue();
+          // If anything remains (API still waking), try once more shortly.
+          if (result?.remaining > 0 && attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 2500));
+            await flushTicketQueue();
+          }
           return;
         } catch {
-          if (attempt === 0) {
-            await new Promise((resolve) => setTimeout(resolve, 3500));
+          if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 3000));
           }
         }
       }
@@ -433,16 +439,32 @@ export function TripProvider({ children }) {
     };
 
     const unsub = NetInfo.addEventListener((state) => {
-      const netUp = state.isConnected !== false && state.isInternetReachable !== false;
-      if (!netUp) {
+      if (state.isConnected === false) {
         setIsOffline(true);
         return;
       }
+      // Phone thinks it has a link — confirm API then push queued tickets to server/admin.
       wakeAndFlush();
     });
     wakeAndFlush();
     return () => unsub();
   }, [flushTicketQueue]);
+
+  // Safety net: if NetInfo missed a reconnect, keep trying while tickets are queued.
+  useEffect(() => {
+    if (!sessionReady || !conductor?.id) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const queue = await loadTicketQueue();
+        if (!queue.length) return;
+        const online = await probeConnectivity();
+        if (online) await flushTicketQueue();
+      } catch {
+        // ignore
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [sessionReady, conductor?.id, probeConnectivity, flushTicketQueue]);
 
   useEffect(() => {
     if (!sessionReady || !conductor?.id) return undefined;
@@ -524,9 +546,15 @@ export function TripProvider({ children }) {
       appState.current = next;
       if (next === 'active' && !wasActive) {
         startHeartbeat();
-        probeConnectivity().then((online) => {
-          if (online) flushTicketQueue();
-        });
+        (async () => {
+          const online = await probeConnectivity();
+          if (online) {
+            await flushTicketQueue();
+            // Second pass in case the first request hit a cold API.
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            await flushTicketQueue();
+          }
+        })();
       } else if (next !== 'active' && wasActive) {
         stopHeartbeat(true);
       }
