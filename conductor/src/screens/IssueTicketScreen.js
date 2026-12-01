@@ -78,7 +78,16 @@ function SelectField({ label, value, options, onChange, placeholder = 'Select…
 }
 
 export default function IssueTicketScreen({ navigation }) {
-  const { activeTrip, issueTicket } = useTrip();
+  const {
+    activeTrip,
+    issueTicket,
+    isOffline,
+    pendingSyncCount,
+    syncingQueue,
+    rememberFareLookup,
+    loadFareCache,
+    lookupCachedFare,
+  } = useTrip();
   const stops = activeTrip?.stops ?? [];
   const [from, setFrom] = useState(stops[0]);
   const [to, setTo] = useState(stops[1]);
@@ -129,6 +138,30 @@ export default function IssueTicketScreen({ navigation }) {
       return undefined;
     }
     setFareLoading(true);
+
+    const applyCached = async () => {
+      const cache = await loadFareCache(activeTrip.routeId);
+      const cached = lookupCachedFare(cache, from, to, discountType);
+      if (cancelled) return false;
+      if (!cached) {
+        setBaseFare(null);
+        setDiscountedFare(null);
+        return false;
+      }
+      setBaseFare(cached.baseFare);
+      setDiscountedFare(discountType === 'none' ? null : cached.passengerFare);
+      return true;
+    };
+
+    if (isOffline) {
+      applyCached().finally(() => {
+        if (!cancelled) setFareLoading(false);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const regularPromise = api.fares.lookup(activeTrip.routeId, from, to);
     const discountedPromise =
       discountType !== 'none'
@@ -136,15 +169,29 @@ export default function IssueTicketScreen({ navigation }) {
         : Promise.resolve(null);
 
     Promise.all([regularPromise, discountedPromise])
-      .then(([regular, discounted]) => {
+      .then(async ([regular, discounted]) => {
         if (cancelled) return;
-        setBaseFare(regular?.fare ?? null);
-        setDiscountedFare(discounted?.fare ?? null);
+        const nextBase = regular?.fare ?? null;
+        const nextDiscounted = discounted?.fare ?? null;
+        setBaseFare(nextBase);
+        setDiscountedFare(nextDiscounted);
+        if (nextBase != null) {
+          await rememberFareLookup(
+            activeTrip.routeId,
+            from,
+            to,
+            discountType,
+            nextBase,
+            discountType === 'none' ? nextBase : nextDiscounted,
+          );
+        }
       })
-      .catch(() => {
-        if (cancelled) return;
-        setBaseFare(null);
-        setDiscountedFare(null);
+      .catch(async () => {
+        const usedCache = await applyCached();
+        if (!usedCache && !cancelled) {
+          setBaseFare(null);
+          setDiscountedFare(null);
+        }
       })
       .finally(() => {
         if (!cancelled) setFareLoading(false);
@@ -152,7 +199,16 @@ export default function IssueTicketScreen({ navigation }) {
     return () => {
       cancelled = true;
     };
-  }, [activeTrip?.routeId, from, to, discountType]);
+  }, [
+    activeTrip?.routeId,
+    from,
+    to,
+    discountType,
+    isOffline,
+    loadFareCache,
+    lookupCachedFare,
+    rememberFareLookup,
+  ]);
 
   const passengerFare = useMemo(() => {
     if (!discountApplied) return baseFare;
@@ -207,6 +263,17 @@ export default function IssueTicketScreen({ navigation }) {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.title}>Ticket Details</Text>
+      {isOffline || pendingSyncCount > 0 || syncingQueue ? (
+        <View style={styles.statusBanner}>
+          <Text style={styles.statusText}>
+            {syncingQueue
+              ? `Syncing ${pendingSyncCount} offline ticket(s)…`
+              : isOffline
+                ? 'Offline mode — tickets will sync when connected'
+                : `${pendingSyncCount} ticket(s) waiting to sync`}
+          </Text>
+        </View>
+      ) : null}
 
       <SelectField
         label="Origin"
@@ -306,6 +373,15 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.gray50 },
   content: { padding: spacing.lg },
   title: { fontFamily: fonts.header, fontSize: 22, color: colors.red900, marginBottom: spacing.lg },
+  statusBanner: {
+    backgroundColor: '#FFF8E1',
+    borderWidth: 1,
+    borderColor: colors.yellow500,
+    borderRadius: 10,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+  },
+  statusText: { fontFamily: fonts.bodyMedium, color: colors.red900, fontSize: 13 },
   field: { marginBottom: spacing.md },
   label: { fontFamily: fonts.header, color: colors.gray800, marginBottom: spacing.sm },
   select: {

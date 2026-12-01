@@ -1,7 +1,20 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import NetInfo from '@react-native-community/netinfo';
 import { api } from '../api';
+import {
+  clearTicketQueue,
+  enqueueTicket,
+  formatLocalTime,
+  isLocalTicketId,
+  loadFareCache,
+  loadTicketQueue,
+  lookupCachedFare,
+  makeLocalTicketId,
+  saveFareCache,
+  saveTicketQueue,
+} from '../offline/ticketQueue';
 
 const TripContext = createContext(null);
 const STORAGE_KEY = 'talabyahe_trip_data';
@@ -50,8 +63,36 @@ function normalizeTickets(list) {
       conductor: ticket.conductor,
       tripId: ticket.tripId,
       routeId: ticket.routeId,
+      pendingSync: !!ticket.pendingSync || isLocalTicketId(ticket.id),
     };
   });
+}
+
+function mapCreatedTicket(created, extras = {}) {
+  const baggage = Number(created.baggageFee || extras.baggageFee || 0);
+  const totalAmount = Number(created.fare);
+  const passengerAmount = Math.max(0, totalAmount - baggage);
+  const regular = Number(created.baseFare ?? passengerAmount);
+  const applied = !!created.discountApplied;
+  const computedPercent =
+    applied && regular > 0 ? Math.round((1 - passengerAmount / regular) * 100) : 0;
+  return {
+    id: created.id,
+    from: created.from,
+    to: created.to,
+    fare: totalAmount,
+    baseFare: created.baseFare ?? passengerAmount,
+    discountApplied: applied,
+    discountPercent: applied ? extras.discountPercent ?? computedPercent ?? 20 : 0,
+    discountType: applied ? extras.discountType || created.discountType || null : null,
+    baggageFee: baggage,
+    printCount: Number(created.printCount || extras.printCount || 0),
+    time: created.time,
+    conductor: created.conductor,
+    tripId: created.tripId,
+    routeId: created.routeId,
+    pendingSync: false,
+  };
 }
 
 export function TripProvider({ children }) {
@@ -63,20 +104,71 @@ export function TripProvider({ children }) {
   const [activeTrip, setActiveTrip] = useState(null);
   const [tickets, setTickets] = useState([]);
   const [sessionReady, setSessionReady] = useState(false);
+  const [isOffline, setIsOffline] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [syncingQueue, setSyncingQueue] = useState(false);
   const appState = useRef(AppState.currentState);
   const conductorRef = useRef(null);
+  const activeTripRef = useRef(null);
+  const flushingRef = useRef(false);
   conductorRef.current = conductor;
+  activeTripRef.current = activeTrip;
 
-  const applyServerTrip = (data) => {
+  const refreshQueueCount = useCallback(async () => {
+    const queue = await loadTicketQueue();
+    setPendingSyncCount(queue.length);
+    return queue;
+  }, []);
+
+  const cacheFareMatrix = useCallback(async (routeId) => {
+    if (!routeId) return null;
+    const [regularRows, discountedRows] = await Promise.all([
+      api.fares.list(),
+      api.discountedFares.list(),
+    ]);
+    const regular = {};
+    for (const row of regularRows) {
+      if (row.routeId !== routeId) continue;
+      regular[`${row.from}||${row.to}`] = Number(row.fare);
+    }
+    const discounted = { Senior: {}, PWD: {}, Student: {} };
+    for (const row of discountedRows) {
+      if (row.routeId !== routeId) continue;
+      if (!discounted[row.discountType]) continue;
+      discounted[row.discountType][`${row.from}||${row.to}`] = Number(row.fare);
+    }
+    const cache = { regular, discounted };
+    await saveFareCache(routeId, cache);
+    return cache;
+  }, []);
+
+  const rememberFareLookup = useCallback(async (routeId, from, to, discountType, baseFare, passengerFare) => {
+    if (!routeId || !from || !to || baseFare == null) return;
+    const cache = (await loadFareCache(routeId)) || { regular: {}, discounted: { Senior: {}, PWD: {}, Student: {} } };
+    cache.regular = cache.regular || {};
+    cache.discounted = cache.discounted || { Senior: {}, PWD: {}, Student: {} };
+    const key = `${from}||${to}`;
+    cache.regular[key] = Number(baseFare);
+    if (discountType && discountType !== 'none' && passengerFare != null) {
+      cache.discounted[discountType] = cache.discounted[discountType] || {};
+      cache.discounted[discountType][key] = Number(passengerFare);
+    }
+    await saveFareCache(routeId, cache);
+  }, []);
+
+  const applyServerTrip = useCallback((data) => {
     if (data?.trip?.status === 'Active') {
       setActiveTrip(normalizeTrip(data.trip));
-      setTickets(normalizeTickets(data.tickets));
+      setTickets((prev) => {
+        const localPending = prev.filter((t) => isLocalTicketId(t.id));
+        return [...localPending, ...normalizeTickets(data.tickets)];
+      });
       return data.trip;
     }
     setActiveTrip(null);
-    setTickets([]);
+    setTickets((prev) => prev.filter((t) => isLocalTicketId(t.id)));
     return null;
-  };
+  }, []);
 
   const syncTripFromServer = async (employeeId) => {
     if (!employeeId) return null;
@@ -113,6 +205,72 @@ export function TripProvider({ children }) {
     }
   }, []);
 
+  const flushTicketQueue = useCallback(async () => {
+    if (flushingRef.current) return { flushed: 0, remaining: pendingSyncCount };
+    flushingRef.current = true;
+    setSyncingQueue(true);
+    let flushed = 0;
+    try {
+      const queue = await loadTicketQueue();
+      if (!queue.length) {
+        setPendingSyncCount(0);
+        return { flushed: 0, remaining: 0 };
+      }
+      const remaining = [];
+      for (const item of queue) {
+        try {
+          const created = await api.tickets.create({
+            tripId: item.tripId,
+            from: item.from,
+            to: item.to,
+            fare: item.fare,
+            baseFare: item.baseFare,
+            discountApplied: !!item.discountApplied,
+            discountType: item.discountApplied ? item.discountType || null : null,
+            baggageFee: item.baggageFee || 0,
+          });
+          const mapped = mapCreatedTicket(created, {
+            discountPercent: item.discountPercent,
+            discountType: item.discountType,
+            baggageFee: item.baggageFee,
+            printCount: item.printCount || 0,
+          });
+          setTickets((prev) => {
+            const withoutLocal = prev.filter((t) => t.id !== item.localId);
+            if (withoutLocal.some((t) => t.id === mapped.id)) return withoutLocal;
+            return [mapped, ...withoutLocal];
+          });
+          flushed += 1;
+        } catch {
+          remaining.push(item);
+        }
+      }
+      await saveTicketQueue(remaining);
+      setPendingSyncCount(remaining.length);
+      return { flushed, remaining: remaining.length };
+    } finally {
+      flushingRef.current = false;
+      setSyncingQueue(false);
+    }
+  }, [pendingSyncCount]);
+
+  const probeConnectivity = useCallback(async () => {
+    try {
+      const state = await NetInfo.fetch();
+      const netUp = state.isConnected !== false && state.isInternetReachable !== false;
+      if (!netUp) {
+        setIsOffline(true);
+        return false;
+      }
+      await api.health();
+      setIsOffline(false);
+      return true;
+    } catch {
+      setIsOffline(true);
+      return false;
+    }
+  }, []);
+
   const adoptConductor = async (nextConductor) => {
     setInspector(null);
     setCashier(null);
@@ -129,13 +287,11 @@ export function TripProvider({ children }) {
       await refreshDayLock(nextConductor.id);
       return await syncTripFromServer(nextConductor.id);
     } catch {
-      // Offline — keep whatever local trip state we already have.
       return null;
     }
   };
 
   const adoptInspector = async (nextInspector) => {
-    // Inspector mode sits on top of an active conductor session — do not clear it.
     setCashier(null);
     await AsyncStorage.removeItem(CASHIER_STORAGE_KEY);
     setInspector(nextInspector || null);
@@ -160,7 +316,6 @@ export function TripProvider({ children }) {
   };
 
   const adoptCashier = async (nextCashier) => {
-    // Remittance mode sits on top of an active conductor session — do not clear it.
     setInspector(null);
     await AsyncStorage.removeItem(INSPECTOR_STORAGE_KEY);
     setCashier(nextCashier || null);
@@ -197,7 +352,7 @@ export function TripProvider({ children }) {
           const data = JSON.parse(tripRaw);
           if (data.conductor) setConductor(data.conductor);
           if (data.activeTrip) setActiveTrip(data.activeTrip);
-          if (Array.isArray(data.tickets)) setTickets(data.tickets);
+          if (Array.isArray(data.tickets)) setTickets(normalizeTickets(data.tickets));
         }
         if (!cancelled && inspectorRaw) {
           const data = JSON.parse(inspectorRaw);
@@ -207,6 +362,7 @@ export function TripProvider({ children }) {
           const data = JSON.parse(cashierRaw);
           if (data.cashier) setCashier(data.cashier);
         }
+        if (!cancelled) await refreshQueueCount();
       } catch {
         // Corrupt session — start clean.
       } finally {
@@ -216,27 +372,61 @@ export function TripProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshQueueCount]);
 
-  // Reconcile with server after local hydrate / login (fixes reinstall desync).
+  useEffect(() => {
+    const unsub = NetInfo.addEventListener((state) => {
+      const netUp = state.isConnected !== false && state.isInternetReachable !== false;
+      if (!netUp) {
+        setIsOffline(true);
+        return;
+      }
+      api
+        .health()
+        .then(() => {
+          setIsOffline(false);
+          flushTicketQueue();
+        })
+        .catch(() => setIsOffline(true));
+    });
+    probeConnectivity();
+    return () => unsub();
+  }, [flushTicketQueue, probeConnectivity]);
+
   useEffect(() => {
     if (!sessionReady || !conductor?.id) return undefined;
     let cancelled = false;
     (async () => {
+      const online = await probeConnectivity();
+      if (!online || cancelled) return;
       try {
         const data = await api.trips.current(conductor.id);
-        if (!cancelled) applyServerTrip(data);
+        if (!cancelled) {
+          applyServerTrip(data);
+          if (data?.trip?.routeId) {
+            cacheFareMatrix(data.trip.routeId).catch(() => {});
+          }
+        }
       } catch {
         // Keep local cache if API is unreachable.
       }
       if (!cancelled) {
         await refreshDayLock(conductor.id);
+        await flushTicketQueue();
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [sessionReady, conductor?.id]);
+  }, [
+    sessionReady,
+    conductor?.id,
+    applyServerTrip,
+    cacheFareMatrix,
+    flushTicketQueue,
+    probeConnectivity,
+    refreshDayLock,
+  ]);
 
   useEffect(() => {
     if (!sessionReady || !conductor) return;
@@ -246,7 +436,6 @@ export function TripProvider({ children }) {
     );
   }, [activeTrip, tickets, conductor, sessionReady]);
 
-  // Keep admin "Status" Active for the primary conductor session (inspector overlays it).
   useEffect(() => {
     const employeeId = conductor?.id;
     if (!employeeId) return undefined;
@@ -258,7 +447,7 @@ export function TripProvider({ children }) {
       try {
         await api.conductorPresence(employeeId, online);
       } catch {
-        // Presence is best-effort; login/ticket flows still work offline-ish.
+        // Presence is best-effort.
       }
     };
 
@@ -284,6 +473,9 @@ export function TripProvider({ children }) {
       appState.current = next;
       if (next === 'active' && !wasActive) {
         startHeartbeat();
+        probeConnectivity().then((online) => {
+          if (online) flushTicketQueue();
+        });
       } else if (next !== 'active' && wasActive) {
         stopHeartbeat(true);
       }
@@ -296,10 +488,13 @@ export function TripProvider({ children }) {
       sub.remove();
       stopHeartbeat(true);
     };
-  }, [conductor?.id]);
+  }, [conductor?.id, flushTicketQueue, probeConnectivity]);
 
   const startTrip = async ({ routeId, busId, onPending }) => {
     if (!conductor?.id) throw new Error('Sign in before starting a trip');
+    const online = await probeConnectivity();
+    if (!online) throw new Error('Internet is required to start a trip');
+
     const requested = await api.trips.start({
       routeId,
       busId,
@@ -340,6 +535,9 @@ export function TripProvider({ children }) {
     };
     setActiveTrip(normalized);
     setTickets([]);
+    await clearTicketQueue();
+    setPendingSyncCount(0);
+    cacheFareMatrix(normalized.routeId).catch(() => {});
     return normalized;
   };
 
@@ -355,6 +553,60 @@ export function TripProvider({ children }) {
   }) => {
     if (!activeTrip?.id) throw new Error('Start a trip before issuing tickets');
     const baggage = Math.max(0, Number(baggageFee || 0));
+    const online = await probeConnectivity();
+
+    if (!online) {
+      const cache = await loadFareCache(activeTrip.routeId);
+      const cached = lookupCachedFare(
+        cache,
+        from,
+        to,
+        discountApplied ? discountType || 'none' : 'none',
+      );
+      if (!cached && (baseFare == null || fare == null)) {
+        throw new Error('No cached fare for this segment. Connect once to load fares, then try again.');
+      }
+      const passengerFare = Number(
+        fare != null ? Number(fare) - baggage : cached.passengerFare,
+      );
+      const regular = Number(baseFare ?? cached?.baseFare ?? passengerFare);
+      const total = passengerFare + baggage;
+      const localId = makeLocalTicketId();
+      const ticket = {
+        id: localId,
+        from,
+        to,
+        fare: total,
+        baseFare: regular,
+        discountApplied: !!discountApplied,
+        discountPercent: discountApplied ? discountPercent || 0 : 0,
+        discountType: discountApplied ? discountType || null : null,
+        baggageFee: baggage,
+        printCount: 0,
+        time: formatLocalTime(),
+        conductor: conductor?.name || activeTrip.conductorName || '—',
+        tripId: activeTrip.id,
+        routeId: activeTrip.routeId,
+        pendingSync: true,
+      };
+      await enqueueTicket({
+        localId,
+        tripId: activeTrip.id,
+        from,
+        to,
+        fare: total,
+        baseFare: regular,
+        discountApplied: !!discountApplied,
+        discountType: discountApplied ? discountType || null : null,
+        discountPercent: discountApplied ? discountPercent || 0 : 0,
+        baggageFee: baggage,
+        printCount: 0,
+      });
+      setPendingSyncCount((count) => count + 1);
+      setTickets((prev) => [ticket, ...prev]);
+      return ticket;
+    }
+
     const created = await api.tickets.create({
       tripId: activeTrip.id,
       from,
@@ -365,35 +617,35 @@ export function TripProvider({ children }) {
       discountType: discountApplied ? discountType || null : null,
       baggageFee: baggage,
     });
-    const applied = !!created.discountApplied;
-    const savedBaggage = Number(created.baggageFee || baggage);
-    const totalAmount = Number(created.fare);
-    const passengerAmount = Math.max(0, totalAmount - savedBaggage);
-    const regular = Number(created.baseFare ?? passengerAmount);
-    const computedPercent =
-      applied && regular > 0 ? Math.round((1 - passengerAmount / regular) * 100) : 0;
-    const ticket = {
-      id: created.id,
-      from: created.from,
-      to: created.to,
-      fare: totalAmount,
-      baseFare: created.baseFare ?? passengerAmount,
-      discountApplied: applied,
-      discountPercent: applied ? (discountPercent ?? computedPercent ?? 20) : 0,
-      discountType: applied ? discountType || null : null,
-      baggageFee: savedBaggage,
-      printCount: Number(created.printCount || 0),
-      time: created.time,
-      conductor: created.conductor,
-      tripId: created.tripId,
-      routeId: created.routeId,
-    };
+    const ticket = mapCreatedTicket(created, {
+      discountPercent,
+      discountType,
+      baggageFee: baggage,
+    });
+    rememberFareLookup(
+      activeTrip.routeId,
+      from,
+      to,
+      discountApplied ? discountType : 'none',
+      ticket.baseFare,
+      Math.max(0, Number(ticket.fare) - Number(ticket.baggageFee || 0)),
+    ).catch(() => {});
     setTickets((prev) => [ticket, ...prev]);
     return ticket;
   };
 
   const endTrip = async ({ onPending } = {}) => {
     if (!activeTrip?.id) return;
+    const online = await probeConnectivity();
+    if (!online) throw new Error('Internet is required to end a trip');
+    const queue = await loadTicketQueue();
+    if (queue.length) {
+      const result = await flushTicketQueue();
+      if (result.remaining > 0) {
+        throw new Error('Sync offline tickets before ending the trip');
+      }
+    }
+
     const requested = await api.trips.end(activeTrip.id);
     onPending?.(requested);
 
@@ -419,11 +671,17 @@ export function TripProvider({ children }) {
 
     setActiveTrip(null);
     setTickets([]);
+    await clearTicketQueue();
+    setPendingSyncCount(0);
   };
 
   const logout = async () => {
     if (activeTrip?.id) {
       throw new Error('Cannot sign out while on an active trip. End the trip first.');
+    }
+    const queue = await loadTicketQueue();
+    if (queue.length) {
+      throw new Error('Sync offline tickets before signing out.');
     }
     if (conductor?.id) {
       try {
@@ -453,6 +711,7 @@ export function TripProvider({ children }) {
     setDayRemittance(null);
     setActiveTrip(null);
     setTickets([]);
+    setPendingSyncCount(0);
     await AsyncStorage.multiRemove([STORAGE_KEY, INSPECTOR_STORAGE_KEY, CASHIER_STORAGE_KEY]);
   };
 
@@ -482,7 +741,15 @@ export function TripProvider({ children }) {
         endTrip,
         logout,
         totalEarnings,
-        isOffline: false,
+        isOffline,
+        pendingSyncCount,
+        syncingQueue,
+        flushTicketQueue,
+        probeConnectivity,
+        cacheFareMatrix,
+        rememberFareLookup,
+        loadFareCache,
+        lookupCachedFare,
       }}
     >
       {children}

@@ -50,6 +50,17 @@ async function request(path, options = {}) {
 
 export const api = {
   baseUrl: BASE,
+  health: async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await fetch(`${BASE}/api/health`, { signal: controller.signal });
+      if (!response.ok) throw new Error(`Health failed (${response.status})`);
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
+  },
   conductorLogin: (body) =>
     request('/api/auth/conductor-login', { method: 'POST', body: JSON.stringify(body) }),
   inspectorLogin: (body) =>
@@ -77,6 +88,7 @@ export const api = {
     list: () => request('/api/buses'),
   },
   fares: {
+    list: () => request('/api/fares'),
     lookup: (routeId, from, to) =>
       request(
         `/api/fares/lookup?routeId=${encodeURIComponent(routeId)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
@@ -85,6 +97,9 @@ export const api = {
       request(
         `/api/discounted-fares/lookup?routeId=${encodeURIComponent(routeId)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&type=${encodeURIComponent(type)}`,
       ),
+  },
+  discountedFares: {
+    list: () => request('/api/discounted-fares'),
   },
   trips: {
     start: (body) => request('/api/trips', { method: 'POST', body: JSON.stringify(body) }),

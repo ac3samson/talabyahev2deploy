@@ -5,8 +5,14 @@ const { Pool } = pg;
 export const DATABASE_URL =
   process.env.DATABASE_URL || 'postgres://talabyahe:talabyahe@127.0.0.1:5432/talabyahe';
 
+const isLocalDb =
+  /localhost|127\.0\.0\.1/i.test(DATABASE_URL) ||
+  process.env.DATABASE_SSL === 'false';
+
 export const pool = new Pool({
   connectionString: DATABASE_URL,
+  // Neon / cloud Postgres require TLS; local Docker/dev usually does not.
+  ssl: isLocalDb ? false : { rejectUnauthorized: false },
 });
 
 export async function query(text, params) {

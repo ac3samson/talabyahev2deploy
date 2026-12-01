@@ -108,11 +108,16 @@ export default function ReceiptScreen({ route, navigation }) {
     try {
       await printTicket(ticket, printer);
       await savePrinter(printer);
-      try {
-        const updated = await api.tickets.recordPrint(ticket.id);
-        setPrintCount(Math.min(Number(updated.printCount || printCount + 1), MAX_PRINTS));
-      } catch {
+      const isLocal = String(ticket.id || '').startsWith('LOCAL-');
+      if (isLocal) {
         setPrintCount((count) => Math.min(count + 1, MAX_PRINTS));
+      } else {
+        try {
+          const updated = await api.tickets.recordPrint(ticket.id);
+          setPrintCount(Math.min(Number(updated.printCount || printCount + 1), MAX_PRINTS));
+        } catch {
+          setPrintCount((count) => Math.min(count + 1, MAX_PRINTS));
+        }
       }
       Alert.alert('Ticket Sent', 'Receipt successfully printed.');
     } catch {

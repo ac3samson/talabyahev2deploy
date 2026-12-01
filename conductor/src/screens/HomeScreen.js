@@ -52,6 +52,10 @@ export default function HomeScreen({ navigation, route }) {
     logout,
     dayLocked,
     refreshDayLock,
+    isOffline,
+    pendingSyncCount,
+    syncingQueue,
+    flushTicketQueue,
   } = useTrip();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -173,8 +177,11 @@ export default function HomeScreen({ navigation, route }) {
     useCallback(() => {
       const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
       loadDayOverview();
+      if (!isOffline && pendingSyncCount > 0) {
+        flushTicketQueue();
+      }
       return () => sub.remove();
-    }, [loadDayOverview]),
+    }, [loadDayOverview, isOffline, pendingSyncCount, flushTicketQueue]),
   );
 
   return (
@@ -185,6 +192,23 @@ export default function HomeScreen({ navigation, route }) {
       >
         <Text style={styles.greeting}>Hello, {conductor?.name ?? 'Conductor'}!</Text>
         <Text style={styles.sub}>{conductor?.id ?? 'EMP-001'}</Text>
+
+        {isOffline || pendingSyncCount > 0 || syncingQueue ? (
+          <View style={styles.syncBanner}>
+            <Text style={styles.syncBannerText}>
+              {syncingQueue
+                ? `Syncing ${pendingSyncCount} offline ticket(s)…`
+                : isOffline
+                  ? 'Offline — issue/print still works; admin syncs later'
+                  : `${pendingSyncCount} offline ticket(s) waiting to sync`}
+            </Text>
+            {!isOffline && pendingSyncCount > 0 && !syncingQueue ? (
+              <TouchableOpacity onPress={() => flushTicketQueue()} hitSlop={8}>
+                <Text style={styles.syncAction}>Sync now</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
 
         {activeTrip ? (
           <View style={styles.tripCard}>
@@ -379,6 +403,20 @@ const styles = StyleSheet.create({
   contentWithFooter: { paddingBottom: spacing.sm },
   greeting: { fontFamily: fonts.header, fontSize: 24, color: colors.red900 },
   sub: { fontFamily: fonts.body, color: colors.gray600, marginBottom: spacing.lg },
+  syncBanner: {
+    backgroundColor: '#FFF8E1',
+    borderWidth: 1,
+    borderColor: colors.yellow500,
+    borderRadius: 12,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  syncBannerText: { flex: 1, fontFamily: fonts.bodyMedium, color: colors.red900, fontSize: 13 },
+  syncAction: { fontFamily: fonts.bodyBold, color: colors.red700, fontSize: 13 },
   tripCard: {
     backgroundColor: colors.red900,
     borderRadius: 16,

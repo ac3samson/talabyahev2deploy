@@ -1,4 +1,7 @@
-const BASE = '/api';
+// Local Vite proxies `/api` → API. Cloud admin builds set VITE_API_URL
+// to the public API origin (e.g. https://talabyahe-api.onrender.com).
+const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const BASE = API_ORIGIN ? `${API_ORIGIN}/api` : '/api';
 
 async function request(path, options = {}) {
   const response = await fetch(`${BASE}${path}`, {

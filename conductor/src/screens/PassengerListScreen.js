@@ -15,7 +15,7 @@ export default function PassengerListScreen() {
         contentContainerStyle={styles.list}
         ListEmptyComponent={<Text style={styles.empty}>No passengers yet. Issue a ticket to begin.</Text>}
         renderItem={({ item, index }) => (
-          <View style={styles.card}>
+          <View style={[styles.card, item.pendingSync && styles.cardPending]}>
             <View style={styles.cardHeader}>
               <Text style={styles.ticketId}>{item.id}</Text>
               <Text style={styles.fare}>₱{item.fare}</Text>
@@ -25,6 +25,7 @@ export default function PassengerListScreen() {
             </Text>
             <Text style={styles.meta}>
               #{index + 1} · {item.time}
+              {item.pendingSync ? ' · Pending sync' : ''}
             </Text>
           </View>
         )}
@@ -46,6 +47,10 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
     borderLeftWidth: 4,
     borderLeftColor: colors.yellow500,
+  },
+  cardPending: {
+    borderLeftColor: colors.red700,
+    backgroundColor: '#FFF8E1',
   },
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 },
   ticketId: { fontFamily: fonts.header, color: colors.red900 },
