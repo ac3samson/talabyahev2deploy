@@ -797,6 +797,58 @@ router.get(
   }),
 );
 
+router.post(
+  '/buses',
+  asyncHandler(async (req, res) => {
+    const { id, plate, capacity = 45, adminPassword } = req.body ?? {};
+    if (!isAdminPassword(adminPassword)) {
+      return res.status(401).json({ error: 'Incorrect admin password' });
+    }
+    const busId = String(id || '').trim().toUpperCase();
+    const busPlate = String(plate || '').trim();
+    const busCapacity = Number(capacity);
+    if (!busId) {
+      return res.status(400).json({ error: 'Bus ID is required' });
+    }
+    if (!busPlate) {
+      return res.status(400).json({ error: 'Plate is required' });
+    }
+    if (!Number.isFinite(busCapacity) || busCapacity <= 0) {
+      return res.status(400).json({ error: 'Capacity must be a positive number' });
+    }
+
+    const existing = await query(
+      `SELECT id, plate, status FROM buses WHERE id = $1 OR plate = $2 LIMIT 1`,
+      [busId, busPlate],
+    );
+    if (existing.rows[0]) {
+      const row = existing.rows[0];
+      if (row.status === 'Deleted' && row.id === busId) {
+        const { rows } = await query(
+          `UPDATE buses
+           SET plate = $2, route_id = NULL, capacity = $3, status = 'Available'
+           WHERE id = $1
+           RETURNING id, plate, route_id, capacity, status`,
+          [busId, busPlate, busCapacity],
+        );
+        return res.status(201).json(mapBus(rows[0]));
+      }
+      if (row.id === busId) {
+        return res.status(409).json({ error: 'Bus ID already exists' });
+      }
+      return res.status(409).json({ error: 'Plate number already exists' });
+    }
+
+    const { rows } = await query(
+      `INSERT INTO buses (id, plate, route_id, capacity, status)
+       VALUES ($1, $2, NULL, $3, 'Available')
+       RETURNING id, plate, route_id, capacity, status`,
+      [busId, busPlate, busCapacity],
+    );
+    res.status(201).json(mapBus(rows[0]));
+  }),
+);
+
 router.put(
   '/buses/:id',
   asyncHandler(async (req, res) => {

@@ -76,6 +76,7 @@ export const api = {
   },
   buses: {
     list: () => request('/buses'),
+    create: (body) => request('/buses', { method: 'POST', body: JSON.stringify(body) }),
     update: (id, body) => request(`/buses/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
     remove: (id, password) =>
       request(`/buses/${id}`, { method: 'DELETE', body: JSON.stringify({ password }) }),

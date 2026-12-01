@@ -69,6 +69,11 @@ export default function Monitoring() {
   const [showDeletePassword, setShowDeletePassword] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [showAddBus, setShowAddBus] = useState(false);
+  const [addBusForm, setAddBusForm] = useState({ id: '', plate: '', adminPassword: '' });
+  const [showAddAdminPassword, setShowAddAdminPassword] = useState(false);
+  const [addBusError, setAddBusError] = useState('');
+  const [addingBus, setAddingBus] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -188,6 +193,38 @@ export default function Monitoring() {
       setEditError(err.message || 'Could not save bus');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const toggleAddBus = () => {
+    setShowAddBus((open) => !open);
+    setAddBusForm({ id: '', plate: '', adminPassword: '' });
+    setShowAddAdminPassword(false);
+    setAddBusError('');
+  };
+
+  const addBus = async (e) => {
+    e.preventDefault();
+    setAddingBus(true);
+    setAddBusError('');
+    try {
+      const created = await api.buses.create({
+        id: addBusForm.id,
+        plate: addBusForm.plate,
+        adminPassword: addBusForm.adminPassword,
+      });
+      setBuses((prev) => {
+        const without = prev.filter((bus) => bus.id !== created.id);
+        return [...without, created].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      });
+      setShowAddBus(false);
+      setAddBusForm({ id: '', plate: '', adminPassword: '' });
+      setShowAddAdminPassword(false);
+      setError(null);
+    } catch (err) {
+      setAddBusError(err.message || 'Could not add bus');
+    } finally {
+      setAddingBus(false);
     }
   };
 
@@ -354,7 +391,75 @@ export default function Monitoring() {
             </div>
 
             <div className="card">
-              <h3>Buses</h3>
+              <div className="card-header-row">
+                <h3>Buses</h3>
+                <button type="button" className="btn-primary" onClick={toggleAddBus}>
+                  {showAddBus ? 'Cancel' : '+ Add Bus'}
+                </button>
+              </div>
+              {showAddBus && (
+                <form
+                  onSubmit={addBus}
+                  style={{ marginBottom: '1.5rem', padding: '1rem', background: 'var(--gray-50)', borderRadius: '10px' }}
+                >
+                  <div className="form-grid">
+                    <div className="form-group">
+                      <label htmlFor="add-bus-id">Bus ID</label>
+                      <input
+                        id="add-bus-id"
+                        value={addBusForm.id}
+                        onChange={(e) => {
+                          setAddBusForm({ ...addBusForm, id: e.target.value });
+                          setAddBusError('');
+                        }}
+                        placeholder="e.g. BUS-102"
+                        required
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="add-bus-plate">Plate</label>
+                      <input
+                        id="add-bus-plate"
+                        value={addBusForm.plate}
+                        onChange={(e) => {
+                          setAddBusForm({ ...addBusForm, plate: e.target.value });
+                          setAddBusError('');
+                        }}
+                        placeholder="e.g. ABC 1234"
+                        required
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="add-bus-admin-password">Admin Password</label>
+                      <div className="password-field">
+                        <input
+                          id="add-bus-admin-password"
+                          type={showAddAdminPassword ? 'text' : 'password'}
+                          value={addBusForm.adminPassword}
+                          onChange={(e) => {
+                            setAddBusForm({ ...addBusForm, adminPassword: e.target.value });
+                            setAddBusError('');
+                          }}
+                          required
+                          autoComplete="current-password"
+                        />
+                        <button
+                          type="button"
+                          className="password-toggle"
+                          onClick={() => setShowAddAdminPassword((prev) => !prev)}
+                          aria-label={showAddAdminPassword ? 'Hide password' : 'Show password'}
+                        >
+                          <i className={`fa-solid ${showAddAdminPassword ? 'fa-eye-slash' : 'fa-eye'}`} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {addBusError && <p className="login-error" style={{ marginTop: '0.75rem' }}>{addBusError}</p>}
+                  <button type="submit" className="btn-secondary" style={{ marginTop: '1rem' }} disabled={addingBus}>
+                    {addingBus ? 'Saving…' : 'Save Bus'}
+                  </button>
+                </form>
+              )}
               <table className="table">
                 <thead>
                   <tr>
