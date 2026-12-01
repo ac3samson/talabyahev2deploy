@@ -25,7 +25,6 @@ export default function PassengerListScreen() {
             </Text>
             <Text style={styles.meta}>
               #{index + 1} · {item.time}
-              {item.pendingSync ? ' · Pending sync' : ''}
             </Text>
           </View>
         )}

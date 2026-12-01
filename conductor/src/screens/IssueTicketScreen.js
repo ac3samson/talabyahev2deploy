@@ -83,8 +83,6 @@ export default function IssueTicketScreen({ navigation }) {
     activeTrip,
     issueTicket,
     isOffline,
-    pendingSyncCount,
-    syncingQueue,
     rememberFareLookup,
     loadFareCache,
     lookupCachedFare,
@@ -264,14 +262,10 @@ export default function IssueTicketScreen({ navigation }) {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.title}>Ticket Details</Text>
-      {isOffline || pendingSyncCount > 0 || syncingQueue ? (
+      {isOffline ? (
         <View style={styles.statusBanner}>
           <Text style={styles.statusText}>
-            {syncingQueue
-              ? `Syncing ${pendingSyncCount} offline ticket(s)…`
-              : isOffline
-                ? 'You are offline — connect to the internet to sync to the server'
-                : `${pendingSyncCount} ticket(s) waiting to sync`}
+            You are offline — connect to the internet to sync to the server
           </Text>
         </View>
       ) : null}

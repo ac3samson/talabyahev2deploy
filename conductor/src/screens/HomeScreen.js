@@ -53,8 +53,6 @@ export default function HomeScreen({ navigation, route }) {
     dayLocked,
     refreshDayLock,
     isOffline,
-    pendingSyncCount,
-    syncingQueue,
     flushTicketQueue,
   } = useTrip();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -177,11 +175,11 @@ export default function HomeScreen({ navigation, route }) {
     useCallback(() => {
       const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
       loadDayOverview();
-      if (!isOffline && pendingSyncCount > 0) {
+      if (!isOffline) {
         flushTicketQueue();
       }
       return () => sub.remove();
-    }, [loadDayOverview, isOffline, pendingSyncCount, flushTicketQueue]),
+    }, [loadDayOverview, isOffline, flushTicketQueue]),
   );
 
   return (
@@ -193,20 +191,11 @@ export default function HomeScreen({ navigation, route }) {
         <Text style={styles.greeting}>Hello, {conductor?.name ?? 'Conductor'}!</Text>
         <Text style={styles.sub}>{conductor?.id ?? 'EMP-001'}</Text>
 
-        {isOffline || pendingSyncCount > 0 || syncingQueue ? (
+        {isOffline ? (
           <View style={styles.syncBanner}>
             <Text style={styles.syncBannerText}>
-              {syncingQueue
-                ? `Syncing ${pendingSyncCount} offline ticket(s)…`
-                : isOffline
-                  ? 'You are offline — connect to the internet to sync to the server'
-                  : `${pendingSyncCount} offline ticket(s) waiting to sync`}
+              You are offline — connect to the internet to sync to the server
             </Text>
-            {!isOffline && pendingSyncCount > 0 && !syncingQueue ? (
-              <TouchableOpacity onPress={() => flushTicketQueue()} hitSlop={8}>
-                <Text style={styles.syncAction}>Sync now</Text>
-              </TouchableOpacity>
-            ) : null}
           </View>
         ) : null}
 
@@ -416,7 +405,6 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   syncBannerText: { flex: 1, fontFamily: fonts.bodyMedium, color: colors.red900, fontSize: 13 },
-  syncAction: { fontFamily: fonts.bodyBold, color: colors.red700, fontSize: 13 },
   tripCard: {
     backgroundColor: colors.red900,
     borderRadius: 16,

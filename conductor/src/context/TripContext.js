@@ -218,7 +218,10 @@ export function TripProvider({ children }) {
   }, []);
 
   const flushTicketQueue = useCallback(async () => {
-    if (flushingRef.current) return { flushed: 0, remaining: pendingSyncCount };
+    if (flushingRef.current) {
+      const queue = await loadTicketQueue();
+      return { flushed: 0, remaining: queue.length };
+    }
     flushingRef.current = true;
     setSyncingQueue(true);
     let flushed = 0;
@@ -258,11 +261,20 @@ export function TripProvider({ children }) {
             const withoutLocal = prev.filter(
               (t) => t.id !== item.localId && t.id !== item.id && t.id !== mapped.id,
             );
-            return [mapped, ...withoutLocal];
+            return [{ ...mapped, pendingSync: false }, ...withoutLocal];
           });
           flushed += 1;
-        } catch {
-          remaining.push(item);
+        } catch (err) {
+          const clientId = item.id || item.localId;
+          // Already created on a previous sync attempt — drop from queue.
+          if (err?.status === 409 && clientId && !isLocalTicketId(clientId)) {
+            setTickets((prev) =>
+              prev.map((t) => (t.id === clientId ? { ...t, pendingSync: false } : t)),
+            );
+            flushed += 1;
+          } else {
+            remaining.push(item);
+          }
         }
       }
       await saveTicketQueue(remaining);
@@ -272,7 +284,7 @@ export function TripProvider({ children }) {
       flushingRef.current = false;
       setSyncingQueue(false);
     }
-  }, [pendingSyncCount]);
+  }, []);
 
   const probeConnectivity = useCallback(async () => {
     try {
@@ -403,23 +415,34 @@ export function TripProvider({ children }) {
   }, [refreshQueueCount]);
 
   useEffect(() => {
+    const wakeAndFlush = async () => {
+      // Render free tier can cold-start; retry once before staying offline.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          await api.health();
+          setIsOffline(false);
+          await flushTicketQueue();
+          return;
+        } catch {
+          if (attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 3500));
+          }
+        }
+      }
+      setIsOffline(true);
+    };
+
     const unsub = NetInfo.addEventListener((state) => {
       const netUp = state.isConnected !== false && state.isInternetReachable !== false;
       if (!netUp) {
         setIsOffline(true);
         return;
       }
-      api
-        .health()
-        .then(() => {
-          setIsOffline(false);
-          flushTicketQueue();
-        })
-        .catch(() => setIsOffline(true));
+      wakeAndFlush();
     });
-    probeConnectivity();
+    wakeAndFlush();
     return () => unsub();
-  }, [flushTicketQueue, probeConnectivity]);
+  }, [flushTicketQueue]);
 
   useEffect(() => {
     if (!sessionReady || !conductor?.id) return undefined;
