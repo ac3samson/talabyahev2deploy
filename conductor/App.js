@@ -135,7 +135,7 @@ function RootNavigator() {
         name="Remittance"
         component={RemittanceScreen}
         options={{
-          title: 'Remittance Mode',
+          title: 'TalaByahe',
           headerBackVisible: false,
           gestureEnabled: false,
         }}
