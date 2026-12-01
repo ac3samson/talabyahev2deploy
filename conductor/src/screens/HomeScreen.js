@@ -199,7 +199,7 @@ export default function HomeScreen({ navigation, route }) {
               {syncingQueue
                 ? `Syncing ${pendingSyncCount} offline ticket(s)…`
                 : isOffline
-                  ? 'Offline — issue/print still works; admin syncs later'
+                  ? 'You are offline — connect to the internet to sync to the server'
                   : `${pendingSyncCount} offline ticket(s) waiting to sync`}
             </Text>
             {!isOffline && pendingSyncCount > 0 && !syncingQueue ? (
