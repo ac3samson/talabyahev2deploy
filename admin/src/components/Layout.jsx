@@ -14,11 +14,39 @@ const links = [
   { to: '/support', label: 'Support', icon: 'fa-headset' },
 ];
 
+function formatPhClock(now = new Date()) {
+  const time = now
+    .toLocaleTimeString('en-PH', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+      timeZone: 'Asia/Manila',
+    })
+    .replace(/[\u00A0\u202F\u2009\u2007]/g, ' ');
+  const date = now.toLocaleDateString('en-PH', {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'Asia/Manila',
+  });
+  return { time, date };
+}
+
 export default function Layout({ onLogout, children }) {
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [pendingTrip, setPendingTrip] = useState(null);
   const [decisionBusy, setDecisionBusy] = useState(false);
   const [decisionError, setDecisionError] = useState('');
+  const [phClock, setPhClock] = useState(() => formatPhClock());
+
+  useEffect(() => {
+    const tick = () => setPhClock(formatPhClock());
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -47,6 +75,8 @@ export default function Layout({ onLogout, children }) {
     };
   }, []);
 
+  const isEndRequest = pendingTrip?.status === 'Ending';
+
   const approveTrip = async () => {
     if (!pendingTrip || decisionBusy) return;
     setDecisionBusy(true);
@@ -55,7 +85,7 @@ export default function Layout({ onLogout, children }) {
       await api.trips.approve(pendingTrip.id);
       setPendingTrip(null);
     } catch (err) {
-      setDecisionError(err.message || 'Could not approve trip');
+      setDecisionError(err.message || (isEndRequest ? 'Could not approve trip end' : 'Could not approve trip'));
     } finally {
       setDecisionBusy(false);
     }
@@ -69,7 +99,7 @@ export default function Layout({ onLogout, children }) {
       await api.trips.reject(pendingTrip.id);
       setPendingTrip(null);
     } catch (err) {
-      setDecisionError(err.message || 'Could not reject trip');
+      setDecisionError(err.message || (isEndRequest ? 'Could not reject trip end' : 'Could not reject trip'));
     } finally {
       setDecisionBusy(false);
     }
@@ -93,6 +123,11 @@ export default function Layout({ onLogout, children }) {
             </NavLink>
           ))}
         </nav>
+        <div className="ph-clock" aria-live="polite">
+          <div className="ph-clock-label">Philippine Time</div>
+          <div className="ph-clock-time">{phClock.time}</div>
+          <div className="ph-clock-date">{phClock.date}</div>
+        </div>
         <div className="sidebar-footer">
           <button type="button" onClick={() => setConfirmSignOut(true)} className="btn-outline">
             <i className="fa-solid fa-right-from-bracket" aria-hidden="true" />
@@ -103,9 +138,10 @@ export default function Layout({ onLogout, children }) {
       <main className="main">{children}</main>
 
       {pendingTrip && !decisionBusy && (
-        <Modal title="Trip Start Request" dismissible={false}>
+        <Modal title={isEndRequest ? 'Trip End Request' : 'Trip Start Request'} dismissible={false}>
           <p className="confirm-copy">
-            <strong>{pendingTrip.conductorName}</strong> ({pendingTrip.conductorId}) wants to start a session.
+            <strong>{pendingTrip.conductorName}</strong> ({pendingTrip.conductorId}) wants to{' '}
+            {isEndRequest ? 'end this session.' : 'start a session.'}
           </p>
           <div className="approval-details">
             <div>
@@ -137,7 +173,9 @@ export default function Layout({ onLogout, children }) {
 
       {decisionBusy && (
         <Modal title="Please wait…" dismissible={false}>
-          <p className="confirm-copy">Processing the trip start request.</p>
+          <p className="confirm-copy">
+            {isEndRequest ? 'Processing the trip end request.' : 'Processing the trip start request.'}
+          </p>
         </Modal>
       )}
 

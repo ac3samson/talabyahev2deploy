@@ -328,13 +328,15 @@ export default function RoutesPage() {
             </div>
             <div className="form-group">
               <label>Stops (comma-separated)</label>
-              <input
+              <textarea
+                className="route-stops-textarea"
                 value={editingRoute.stops}
                 onChange={(e) => {
                   setEditingRoute({ ...editingRoute, stops: e.target.value });
                   setEditError('');
                 }}
                 required
+                rows={8}
                 placeholder="Terminal A, Terminal B"
               />
             </div>

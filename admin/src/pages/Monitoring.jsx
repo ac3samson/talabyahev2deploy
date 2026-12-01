@@ -327,6 +327,7 @@ export default function Monitoring() {
                       <th>Route</th>
                       <th>From → To</th>
                       <th>Fare</th>
+                      <th>Prints</th>
                       <th>Time</th>
                       <th>Conductor</th>
                     </tr>
@@ -340,6 +341,7 @@ export default function Monitoring() {
                           {t.from} → {t.to}
                         </td>
                         <td>₱{t.fare}</td>
+                        <td>{t.printCount ?? 0}</td>
                         <td>{t.time}</td>
                         <td>{t.conductor}</td>
                       </tr>

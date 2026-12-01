@@ -6,8 +6,8 @@ export const company = {
 export const employees = [
   { id: 'EMP-001', name: 'Juan Dela Cruz', role: 'Conductor', route: 'Route 1', status: 'Active' },
   { id: 'EMP-002', name: 'Maria Santos', role: 'Conductor', route: 'Route 2', status: 'Active' },
-  { id: 'EMP-003', name: 'Pedro Reyes', role: 'Driver', route: 'Route 1', status: 'Active' },
-  { id: 'EMP-004', name: 'Ana Lopez', role: 'Driver', route: 'Route 2', status: 'Active' },
+  { id: 'EMP-003', name: 'Pedro Reyes', role: 'Conductor', route: 'Route 1', status: 'Active' },
+  { id: 'EMP-004', name: 'Ana Lopez', role: 'Conductor', route: 'Route 2', status: 'Active' },
 ];
 
 export const routes = [

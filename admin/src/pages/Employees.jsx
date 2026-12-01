@@ -1,14 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import Modal from '../components/Modal';
 import PageState from '../components/PageState';
 
 export default function Employees() {
   const [employees, setEmployees] = useState([]);
+  const [roleFilter, setRoleFilter] = useState('All');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({ name: '', password: '', adminPassword: '' });
+  const [form, setForm] = useState({ name: '', role: 'Conductor', password: '', adminPassword: '' });
   const [showEmployeePassword, setShowEmployeePassword] = useState(false);
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [formError, setFormError] = useState('');
@@ -25,11 +26,27 @@ export default function Employees() {
   const [showDeletePassword, setShowDeletePassword] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [lockedConductorIds, setLockedConductorIds] = useState(() => new Set());
+  const [unlockingEmployee, setUnlockingEmployee] = useState(null);
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [showUnlockPassword, setShowUnlockPassword] = useState(false);
+  const [unlockError, setUnlockError] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+
+  const loadLockedToday = async () => {
+    try {
+      const data = await api.remittances.lockedToday();
+      const ids = new Set((data?.locked || []).map((row) => row.conductorId));
+      setLockedConductorIds(ids);
+    } catch {
+      // Keep previous lock badges if remittance endpoint is briefly unavailable.
+    }
+  };
 
   const load = async () => {
     setLoading(true);
     try {
-      const rows = await api.employees.list();
+      const [rows] = await Promise.all([api.employees.list(), loadLockedToday()]);
       setEmployees(rows);
       setError(null);
     } catch (err) {
@@ -47,9 +64,15 @@ export default function Employees() {
         .list()
         .then(setEmployees)
         .catch(() => {});
+      loadLockedToday();
     }, 5000);
     return () => clearInterval(id);
   }, []);
+
+  const filteredEmployees = useMemo(() => {
+    if (roleFilter === 'All') return employees;
+    return employees.filter((emp) => emp.role === roleFilter);
+  }, [employees, roleFilter]);
 
   const addEmployee = async (e) => {
     e.preventDefault();
@@ -59,12 +82,12 @@ export default function Employees() {
       const created = await api.employees.create({
         name: form.name,
         route: '—',
-        role: 'Conductor',
+        role: form.role,
         password: form.password,
         adminPassword: form.adminPassword,
       });
       setEmployees((prev) => [...prev, created]);
-      setForm({ name: '', password: '', adminPassword: '' });
+      setForm({ name: '', role: 'Conductor', password: '', adminPassword: '' });
       setShowEmployeePassword(false);
       setShowAdminPassword(false);
       setFormError('');
@@ -132,7 +155,7 @@ export default function Employees() {
     try {
       const updated = await api.employees.update(editingEmployee.id, {
         name: editingEmployee.name,
-        route: editingEmployee.route,
+        role: editingEmployee.role,
         adminPassword: editAdminPassword,
       });
       setEmployees((prev) => prev.map((emp) => (emp.id === updated.id ? updated : emp)));
@@ -201,6 +224,46 @@ export default function Employees() {
     }
   };
 
+  const openUnlock = (emp) => {
+    setUnlockingEmployee(emp);
+    setUnlockPassword('');
+    setShowUnlockPassword(false);
+    setUnlockError('');
+  };
+
+  const closeUnlock = () => {
+    if (unlocking) return;
+    setUnlockingEmployee(null);
+    setUnlockPassword('');
+    setShowUnlockPassword(false);
+    setUnlockError('');
+  };
+
+  const confirmUnlockEmployee = async (e) => {
+    e.preventDefault();
+    if (!unlockingEmployee) return;
+    setUnlocking(true);
+    setUnlockError('');
+    try {
+      await api.remittances.unlock({
+        conductorId: unlockingEmployee.id,
+        adminPassword: unlockPassword,
+      });
+      setLockedConductorIds((prev) => {
+        const next = new Set(prev);
+        next.delete(unlockingEmployee.id);
+        return next;
+      });
+      setUnlockingEmployee(null);
+      setUnlockPassword('');
+      setError(null);
+    } catch (err) {
+      setUnlockError(err.message || 'Could not unlock conductor');
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
   return (
     <div>
       <div className="page-header">
@@ -209,21 +272,37 @@ export default function Employees() {
       {!loading && error && <div className="page-state error" style={{ marginBottom: '1rem' }}>{error}</div>}
       <PageState loading={loading} error={loading ? error : null}>
         <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-            <h3>Employee List</h3>
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={() => {
-                setShowForm(!showForm);
-                setShowEmployeePassword(false);
-                setShowAdminPassword(false);
-                setForm({ name: '', password: '', adminPassword: '' });
-                setFormError('');
-              }}
-            >
-              {showForm ? 'Cancel' : '+ Add Employee'}
-            </button>
+          <div className="fare-matrix-toolbar">
+            <div>
+              <h3>Employee List</h3>
+            </div>
+            <div className="fare-matrix-toolbar-actions">
+              <select
+                className="fare-route-select"
+                id="employee-role-filter"
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+                aria-label="Filter by role"
+              >
+                <option value="All">All</option>
+                <option value="Conductor">Conductor</option>
+                <option value="Inspector">Inspector</option>
+                <option value="Cashier">Cashier</option>
+              </select>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => {
+                  setShowForm(!showForm);
+                  setShowEmployeePassword(false);
+                  setShowAdminPassword(false);
+                  setForm({ name: '', role: 'Conductor', password: '', adminPassword: '' });
+                  setFormError('');
+                }}
+              >
+                {showForm ? 'Cancel' : '+ Add Employee'}
+              </button>
+            </div>
           </div>
           {showForm && (
             <form onSubmit={addEmployee} style={{ marginBottom: '1.5rem', padding: '1rem', background: 'var(--gray-50)', borderRadius: '10px' }}>
@@ -231,6 +310,14 @@ export default function Employees() {
                 <div className="form-group">
                   <label>Full Name</label>
                   <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+                </div>
+                <div className="form-group">
+                  <label>Role</label>
+                  <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} required>
+                    <option value="Conductor">Conductor</option>
+                    <option value="Inspector">Inspector</option>
+                    <option value="Cashier">Cashier</option>
+                  </select>
                 </div>
                 <div className="form-group">
                   <label>Employee Password</label>
@@ -286,34 +373,104 @@ export default function Employees() {
               <tr>
                 <th>ID</th>
                 <th>Name</th>
+                <th>Role</th>
                 <th>Status</th>
                 <th aria-label="Actions" />
               </tr>
             </thead>
             <tbody>
-              {employees.map((emp) => (
-                <tr key={emp.id}>
-                  <td>{emp.id}</td>
-                  <td>{emp.name}</td>
-                  <td>
-                    <span className="badge">{emp.status}</span>
-                  </td>
-                  <td className="table-actions">
-                    <div className="table-action-group">
-                      <button type="button" className="icon-btn" aria-label={`Edit ${emp.name}`} onClick={() => openEdit(emp)}>
-                        <i className="fa-solid fa-pencil" aria-hidden="true" />
-                      </button>
-                      <button type="button" className="icon-btn icon-btn-danger" aria-label={`Delete ${emp.name}`} onClick={() => openDelete(emp)}>
-                        <i className="fa-solid fa-trash-can" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </td>
+              {filteredEmployees.length === 0 ? (
+                <tr>
+                  <td colSpan={5}>No employees found for this filter.</td>
                 </tr>
-              ))}
+              ) : (
+                filteredEmployees.map((emp) => {
+                  const isDayLocked = emp.role === 'Conductor' && lockedConductorIds.has(emp.id);
+                  return (
+                  <tr key={emp.id}>
+                    <td>{emp.id}</td>
+                    <td>
+                      {emp.name}
+                      {isDayLocked ? (
+                        <span className="badge" style={{ marginLeft: '0.5rem', background: '#FFF8E1', color: '#9B1B1F' }}>
+                          Day Locked
+                        </span>
+                      ) : null}
+                    </td>
+                    <td>{emp.role}</td>
+                    <td>
+                      <span className="badge">{emp.status}</span>
+                    </td>
+                    <td className="table-actions">
+                      <div className="table-action-group">
+                        {isDayLocked ? (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label={`Unlock ${emp.name}`}
+                            title="Unlock day"
+                            onClick={() => openUnlock(emp)}
+                          >
+                            <i className="fa-solid fa-lock-open" aria-hidden="true" />
+                          </button>
+                        ) : null}
+                        <button type="button" className="icon-btn" aria-label={`Edit ${emp.name}`} onClick={() => openEdit(emp)}>
+                          <i className="fa-solid fa-pencil" aria-hidden="true" />
+                        </button>
+                        <button type="button" className="icon-btn icon-btn-danger" aria-label={`Delete ${emp.name}`} onClick={() => openDelete(emp)}>
+                          <i className="fa-solid fa-trash-can" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
       </PageState>
+
+      {unlockingEmployee && (
+        <Modal title="Unlock Conductor" onClose={closeUnlock}>
+          <form className="modal-form" onSubmit={confirmUnlockEmployee}>
+            <p>
+              Unlock <strong>{unlockingEmployee.name}</strong> ({unlockingEmployee.id}) for today so they
+              can use the app again?
+            </p>
+            <div className="form-group">
+              <label htmlFor="unlock-password">Admin Password</label>
+              <div className="password-field">
+                <input
+                  id="unlock-password"
+                  type={showUnlockPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={unlockPassword}
+                  onChange={(e) => setUnlockPassword(e.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  onClick={() => setShowUnlockPassword((prev) => !prev)}
+                  aria-label={showUnlockPassword ? 'Hide password' : 'Show password'}
+                >
+                  <i className={`fa-solid ${showUnlockPassword ? 'fa-eye-slash' : 'fa-eye'}`} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+            {unlockError && <p className="login-error">{unlockError}</p>}
+            <div className="modal-actions">
+              <button type="button" className="btn-ghost" onClick={closeUnlock} disabled={unlocking}>
+                Cancel
+              </button>
+              <button type="submit" className="btn-primary" disabled={unlocking}>
+                {unlocking ? 'Unlocking…' : 'Unlock'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
 
       {editingEmployee && editView === 'details' && (
         <Modal title="Edit Employee" onClose={closeEdit}>
@@ -331,14 +488,15 @@ export default function Employees() {
               />
             </div>
             <div className="form-group">
-              <label>Assigned Route</label>
+              <label>Role</label>
               <select
-                value={editingEmployee.route}
-                onChange={(e) => setEditingEmployee({ ...editingEmployee, route: e.target.value })}
+                value={editingEmployee.role || 'Conductor'}
+                onChange={(e) => setEditingEmployee({ ...editingEmployee, role: e.target.value })}
+                required
               >
-                <option>Route 1</option>
-                <option>Route 2</option>
-                <option>—</option>
+                <option value="Conductor">Conductor</option>
+                <option value="Inspector">Inspector</option>
+                <option value="Cashier">Cashier</option>
               </select>
             </div>
             <div className="modal-actions modal-actions-split">

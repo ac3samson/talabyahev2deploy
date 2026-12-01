@@ -74,12 +74,12 @@ export default function ReportScreen({ navigation }) {
     >
     <View style={styles.screen}>
         <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-          <Text style={styles.title}>Issue a Report</Text>
+          <Text style={styles.title}>Report Details</Text>
           <Text style={styles.subtitle}>
             Report incidents or problems to dispatch while on duty.
           </Text>
 
-          <Text style={styles.label}>Reported by</Text>
+          <Text style={[styles.label, styles.firstLabel]}>Reported by</Text>
           <Text style={styles.meta}>
             {conductor?.name ?? 'Conductor'} · {conductor?.id ?? '—'}
           </Text>
@@ -108,7 +108,7 @@ export default function ReportScreen({ navigation }) {
             ))}
           </View>
 
-          <Text style={styles.label}>Description</Text>
+          <Text style={styles.label}>Remarks</Text>
           <TextInput
             style={styles.textArea}
             value={description}
@@ -149,8 +149,9 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   content: { padding: spacing.lg, paddingBottom: spacing.sm },
   title: { fontFamily: fonts.header, fontSize: 22, color: colors.red900 },
-  subtitle: { fontFamily: fonts.body, color: colors.gray600, marginTop: 4, marginBottom: spacing.lg },
+  subtitle: { fontFamily: fonts.body, color: colors.gray600, marginTop: 4, marginBottom: spacing.sm },
   label: { fontFamily: fonts.header, color: colors.gray800, marginBottom: 6, marginTop: spacing.md },
+  firstLabel: { marginTop: 4 },
   meta: { fontFamily: fonts.body, color: colors.gray600, marginBottom: spacing.sm },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   chip: {

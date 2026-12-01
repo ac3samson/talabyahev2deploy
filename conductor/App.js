@@ -19,12 +19,16 @@ import ReceiptScreen from './src/screens/ReceiptScreen';
 import PassengerListScreen from './src/screens/PassengerListScreen';
 import TripSummaryScreen from './src/screens/TripSummaryScreen';
 import ReportScreen from './src/screens/ReportScreen';
+import InspectorLoginScreen from './src/screens/InspectorLoginScreen';
+import InspectorInspectScreen from './src/screens/InspectorInspectScreen';
+import RemittanceLoginScreen from './src/screens/RemittanceLoginScreen';
+import RemittanceScreen from './src/screens/RemittanceScreen';
 import { colors, fonts } from './src/theme';
 
 const Stack = createNativeStackNavigator();
 
 function RootNavigator() {
-  const { sessionReady, conductor } = useTrip();
+  const { sessionReady, conductor, inspector, cashier } = useTrip();
 
   if (!sessionReady) {
     return (
@@ -35,9 +39,17 @@ function RootNavigator() {
     );
   }
 
+  const initialRouteName = cashier
+    ? 'Remittance'
+    : inspector
+      ? 'InspectorInspect'
+      : conductor
+        ? 'Home'
+        : 'Login';
+
   return (
     <Stack.Navigator
-      initialRouteName={conductor ? 'Home' : 'Login'}
+      initialRouteName={initialRouteName}
       screenOptions={{
         headerStyle: { backgroundColor: colors.red900 },
         headerTintColor: colors.white,
@@ -87,6 +99,34 @@ function RootNavigator() {
         name="Report"
         component={ReportScreen}
         options={{ title: 'Issue Report', gestureEnabled: true }}
+      />
+      <Stack.Screen
+        name="InspectorLogin"
+        component={InspectorLoginScreen}
+        options={{ title: 'Inspector Login', gestureEnabled: true }}
+      />
+      <Stack.Screen
+        name="InspectorInspect"
+        component={InspectorInspectScreen}
+        options={{
+          title: 'TalaByahe',
+          headerBackVisible: false,
+          gestureEnabled: false,
+        }}
+      />
+      <Stack.Screen
+        name="RemittanceLogin"
+        component={RemittanceLoginScreen}
+        options={{ title: 'Remittance Login', gestureEnabled: true }}
+      />
+      <Stack.Screen
+        name="Remittance"
+        component={RemittanceScreen}
+        options={{
+          title: 'Remittance Mode',
+          headerBackVisible: false,
+          gestureEnabled: false,
+        }}
       />
     </Stack.Navigator>
   );

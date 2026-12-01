@@ -29,6 +29,17 @@ export function mapFare(row) {
   };
 }
 
+export function mapDiscountedFare(row) {
+  return {
+    id: row.id,
+    routeId: row.route_id,
+    discountType: row.discount_type,
+    from: row.from_stop,
+    to: row.to_stop,
+    fare: Number(row.fare),
+  };
+}
+
 export function mapBus(row) {
   return {
     id: row.id,
@@ -49,6 +60,9 @@ export function mapTicket(row) {
     fare: Number(row.fare),
     baseFare: row.base_fare == null ? null : Number(row.base_fare),
     discountApplied: Boolean(row.discount_applied),
+    discountType: row.discount_type || null,
+    baggageFee: Number(row.baggage_fee || 0),
+    printCount: Number(row.print_count || 0),
     time: new Date(row.issued_at).toLocaleTimeString('en-PH', {
       hour: '2-digit',
       minute: '2-digit',

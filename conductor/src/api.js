@@ -52,11 +52,24 @@ export const api = {
   baseUrl: BASE,
   conductorLogin: (body) =>
     request('/api/auth/conductor-login', { method: 'POST', body: JSON.stringify(body) }),
+  inspectorLogin: (body) =>
+    request('/api/auth/inspector-login', { method: 'POST', body: JSON.stringify(body) }),
+  cashierLogin: (body) =>
+    request('/api/auth/cashier-login', { method: 'POST', body: JSON.stringify(body) }),
   conductorPresence: (employeeId, online = true) =>
     request('/api/auth/conductor-presence', {
       method: 'POST',
       body: JSON.stringify({ employeeId, online }),
     }),
+  inspector: {
+    activeTrip: () => request('/api/inspector/active-trip'),
+  },
+  remittances: {
+    dayStatus: (conductorId) =>
+      request(`/api/remittances/day-status?conductorId=${encodeURIComponent(conductorId)}`),
+    confirm: (body) =>
+      request('/api/remittances/confirm', { method: 'POST', body: JSON.stringify(body) }),
+  },
   routes: {
     list: () => request('/api/routes'),
   },
@@ -68,16 +81,24 @@ export const api = {
       request(
         `/api/fares/lookup?routeId=${encodeURIComponent(routeId)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
       ),
+    lookupDiscounted: (routeId, from, to, type) =>
+      request(
+        `/api/discounted-fares/lookup?routeId=${encodeURIComponent(routeId)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&type=${encodeURIComponent(type)}`,
+      ),
   },
   trips: {
     start: (body) => request('/api/trips', { method: 'POST', body: JSON.stringify(body) }),
     get: (id) => request(`/api/trips/${encodeURIComponent(id)}`),
     current: (conductorId) =>
       request(`/api/trips/current?conductorId=${encodeURIComponent(conductorId)}`),
+    conductorDay: (conductorId) =>
+      request(`/api/trips/conductor-day?conductorId=${encodeURIComponent(conductorId)}`),
     end: (id) => request(`/api/trips/${id}/end`, { method: 'POST', body: JSON.stringify({}) }),
   },
   tickets: {
     create: (body) => request('/api/tickets', { method: 'POST', body: JSON.stringify(body) }),
+    recordPrint: (id) =>
+      request(`/api/tickets/${encodeURIComponent(id)}/print`, { method: 'POST', body: '{}' }),
   },
   issueReports: {
     create: (body) =>

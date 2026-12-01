@@ -58,6 +58,19 @@ export const api = {
     remove: (id, password) =>
       request(`/fares/${id}`, { method: 'DELETE', body: JSON.stringify({ password }) }),
   },
+  discountedFares: {
+    list: (type) =>
+      request(type ? `/discounted-fares?type=${encodeURIComponent(type)}` : '/discounted-fares'),
+    create: (body) => request('/discounted-fares', { method: 'POST', body: JSON.stringify(body) }),
+    update: (id, body) =>
+      request(`/discounted-fares/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+    remove: (id, password) =>
+      request(`/discounted-fares/${id}`, { method: 'DELETE', body: JSON.stringify({ password }) }),
+  },
+  discountSettings: {
+    list: () => request('/discount-settings'),
+    update: (body) => request('/discount-settings', { method: 'PUT', body: JSON.stringify(body) }),
+  },
   buses: {
     list: () => request('/buses'),
     update: (id, body) => request(`/buses/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
@@ -84,5 +97,10 @@ export const api = {
   issueReports: {
     list: (date) =>
       request(date ? `/issue-reports?date=${encodeURIComponent(date)}` : '/issue-reports'),
+  },
+  remittances: {
+    lockedToday: () => request('/remittances/locked-today'),
+    unlock: (body) =>
+      request('/remittances/unlock', { method: 'POST', body: JSON.stringify(body) }),
   },
 };

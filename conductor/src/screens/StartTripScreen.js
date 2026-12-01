@@ -69,7 +69,7 @@ export default function StartTripScreen({ navigation }) {
       });
       navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
     } catch (err) {
-      Alert.alert('Could not start trip', err.message || 'Try again');
+      Alert.alert('Could Not Start Trip', err.message || 'Try again');
     } finally {
       setStarting(false);
       setWaitingApproval(false);
@@ -102,7 +102,6 @@ export default function StartTripScreen({ navigation }) {
             onPress={() => setSelectedRoute(r.id)}
           >
             <Text style={[styles.optionTitle, selectedRoute === r.id && styles.optionTitleSelected]}>{r.name}</Text>
-            <Text style={styles.optionSub}>{r.stops.join(' → ')}</Text>
           </TouchableOpacity>
         ))}
 

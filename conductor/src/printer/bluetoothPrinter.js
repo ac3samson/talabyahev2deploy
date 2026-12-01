@@ -2,7 +2,7 @@ import { PermissionsAndroid, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import { Buffer } from 'buffer';
-import { buildTicketReceipt } from './receiptLayout';
+import { buildInspectorReport, buildTicketReceipt } from './receiptLayout';
 
 const SAVED_PRINTER_KEY = 'talabyahe.preferredPrinter';
 
@@ -128,14 +128,13 @@ export async function connectAndSavePrinter(printer) {
   return true;
 }
 
-export async function printTicket(ticket, printer) {
+async function writePayload(printer, payload) {
   const BT = await ensureBluetoothReady();
   const address = printer?.address;
   if (!address) {
     throw new Error('No printer selected.');
   }
 
-  const payload = buildTicketReceipt(ticket);
   const connected = await BT.isDeviceConnected(address).catch(() => false);
   if (!connected) {
     await BT.connectToDevice(address);
@@ -143,4 +142,12 @@ export async function printTicket(ticket, printer) {
 
   await BT.writeToDevice(address, Buffer.from(payload), 'base64');
   return true;
+}
+
+export async function printTicket(ticket, printer) {
+  return writePayload(printer, buildTicketReceipt(ticket));
+}
+
+export async function printInspectorReport(report, printer) {
+  return writePayload(printer, buildInspectorReport(report));
 }

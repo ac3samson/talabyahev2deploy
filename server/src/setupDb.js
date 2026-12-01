@@ -17,7 +17,7 @@ const seed = {
       id: 'EMP-001',
       name: 'Juan Dela Cruz',
       role: 'Conductor',
-      assigned_route: 'Route 1',
+      assigned_route: '-',
       status: 'Inactive',
       password: 'conductor14',
     },
@@ -25,63 +25,63 @@ const seed = {
       id: 'EMP-002',
       name: 'Maria Santos',
       role: 'Conductor',
-      assigned_route: 'Route 2',
+      assigned_route: '-',
       status: 'Inactive',
       password: 'conductor14',
     },
     {
-      id: 'EMP-003',
+      id: 'INS-001',
       name: 'Pedro Reyes',
-      role: 'Driver',
-      assigned_route: 'Route 1',
+      role: 'Inspector',
+      assigned_route: '-',
       status: 'Inactive',
-      password: 'conductor14',
+      password: 'inspector14',
     },
     {
-      id: 'EMP-004',
+      id: 'CSH-001',
       name: 'Ana Lopez',
-      role: 'Driver',
-      assigned_route: 'Route 2',
+      role: 'Cashier',
+      assigned_route: '-',
       status: 'Inactive',
-      password: 'conductor14',
+      password: 'cashier14',
     },
   ],
   routes: [
     {
       id: 'R1',
-      name: 'Route 1 — North Line',
-      code: 'PX-N1',
-      stops: ['Terminal A', 'Town Center', 'Market Hub', 'Terminal B'],
-      distance_km: 48,
+      name: 'Cubao - Sta. Cruz',
+      code: 'R1',
+      stops: [
+        '0 km (Cubao)',
+        '3 km',
+        '5 km',
+        '8 km',
+        '10 km',
+        '23 km (Alabang)',
+        '51 km (Mayapa)',
+        '53 km (Calamba)',
+        '55 km (Bucal)',
+        '58 km (Pansol)',
+        '60 km (M. Kalsada)',
+        '61 km (El Ridge)',
+        '63 km (Pickard)',
+        '65 km (College)',
+        '68 km (Sto Domingo)',
+        '70 km (Bay)',
+        '73 km (Bangyas)',
+        '75 km (Masapang)',
+        '78 km (Balite)',
+        '81 km (Pila)',
+        '85 km (Sambat)',
+        '90 km (Sta Cruz)',
+      ],
+      distance_km: 90,
       status: 'Active',
     },
-    {
-      id: 'R2',
-      name: 'Route 2 — South Line',
-      code: 'PX-S1',
-      stops: ['Terminal A', 'Riverside', 'Highway Junction', 'Terminal C'],
-      distance_km: 62,
-      status: 'Active',
-    },
   ],
-  fares: [
-    { route_id: 'R1', from_stop: 'Terminal A', to_stop: 'Town Center', fare: 25 },
-    { route_id: 'R1', from_stop: 'Terminal A', to_stop: 'Market Hub', fare: 40 },
-    { route_id: 'R1', from_stop: 'Terminal A', to_stop: 'Terminal B', fare: 50 },
-    { route_id: 'R1', from_stop: 'Town Center', to_stop: 'Market Hub', fare: 25 },
-    { route_id: 'R1', from_stop: 'Town Center', to_stop: 'Terminal B', fare: 35 },
-    { route_id: 'R1', from_stop: 'Market Hub', to_stop: 'Terminal B', fare: 25 },
-    { route_id: 'R2', from_stop: 'Terminal A', to_stop: 'Riverside', fare: 30 },
-    { route_id: 'R2', from_stop: 'Terminal A', to_stop: 'Highway Junction', fare: 45 },
-    { route_id: 'R2', from_stop: 'Terminal A', to_stop: 'Terminal C', fare: 60 },
-    { route_id: 'R2', from_stop: 'Riverside', to_stop: 'Highway Junction', fare: 25 },
-    { route_id: 'R2', from_stop: 'Riverside', to_stop: 'Terminal C', fare: 40 },
-    { route_id: 'R2', from_stop: 'Highway Junction', to_stop: 'Terminal C', fare: 25 },
-  ],
-  buses: [
-    { id: 'BUS-101', plate: 'ABC 1234', route_id: 'R1', capacity: 45, status: 'Available' },
-    { id: 'BUS-102', plate: 'DEF 5678', route_id: 'R2', capacity: 45, status: 'Available' },
-  ],
+  // Fares are managed on the Fares page / loadRoute1Fares script — not reset here.
+  fares: [],
+  buses: [{ id: 'BUS-101', plate: 'ABC 1234', route_id: null, capacity: 45, status: 'Available' }],
 };
 
 async function applySchema() {
@@ -91,7 +91,7 @@ async function applySchema() {
 
 async function resetData() {
   await query(`
-    TRUNCATE TABLE issue_reports, tickets, trips, fares, buses, employees, routes, company
+    TRUNCATE TABLE issue_reports, tickets, trips, daily_remittances, discounted_fares, discount_settings, fares, buses, employees, routes, company
     RESTART IDENTITY CASCADE
   `);
 }
@@ -114,14 +114,7 @@ async function seedData() {
     await query(
       `INSERT INTO employees (id, name, role, assigned_route, status, password, last_seen_at)
        VALUES ($1, $2, $3, $4, $5, $6, NULL)`,
-      [
-        employee.id,
-        employee.name,
-        employee.role,
-        employee.assigned_route,
-        employee.status,
-        employee.password,
-      ],
+      [employee.id, employee.name, employee.role, employee.assigned_route, employee.status, employee.password],
     );
   }
 

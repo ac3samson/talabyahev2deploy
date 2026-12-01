@@ -41,14 +41,15 @@ function buildSheetData(report) {
     row.ticketId,
     row.segment,
     Number(row.fare || 0),
+    row.discount || '—',
     row.conductor,
     row.time,
   ]);
   const fareTotal = rows.reduce((sum, row) => sum + Number(row[2] || 0), 0);
-  rows.push(['', '', `Total: ${fareTotal}`, '', '']);
+  rows.push(['', '', `Total: ${fareTotal}`, '', '', '']);
 
   return {
-    headers: ['Ticket ID', 'Route Segment', 'Fare', 'Conductor', 'Time'],
+    headers: ['Ticket ID', 'Route Segment', 'Fare', 'Discount', 'Conductor', 'Time'],
     rows,
   };
 }
@@ -183,6 +184,7 @@ export default function Reports() {
                         <th>Ticket ID</th>
                         <th>Route Segment</th>
                         <th>Fare</th>
+                        <th>Discount</th>
                         <th>Conductor</th>
                         <th>Time</th>
                       </tr>
@@ -190,7 +192,7 @@ export default function Reports() {
                     <tbody>
                       {(report.rows || []).length === 0 ? (
                         <tr>
-                          <td colSpan={5}>No ticket sales found for this date.</td>
+                          <td colSpan={6}>No ticket sales found for this date.</td>
                         </tr>
                       ) : (
                         report.rows.map((row) => (
@@ -198,6 +200,7 @@ export default function Reports() {
                             <td>{row.ticketId}</td>
                             <td>{row.segment}</td>
                             <td>{money(row.fare)}</td>
+                            <td>{row.discount || '—'}</td>
                             <td>{row.conductor}</td>
                             <td>{row.time}</td>
                           </tr>

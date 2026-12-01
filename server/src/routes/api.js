@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { getHealth, query } from '../db.js';
 import {
   mapBus,
+  mapDiscountedFare,
   mapEmployee,
   mapFare,
   mapIssueReport,
@@ -9,6 +10,9 @@ import {
   mapTicket,
   mapTrip,
 } from '../mappers.js';
+
+const DISCOUNT_TYPES = new Set(['Senior', 'PWD', 'Student']);
+const DISCOUNT_TYPE_LIST = ['Senior', 'PWD', 'Student'];
 
 const router = Router();
 
@@ -31,6 +35,70 @@ router.get(
 
 function isAdminPassword(password) {
   return String(password || '') === ADMIN_PASSWORD;
+}
+
+async function loadDiscountRates() {
+  await query(
+    `INSERT INTO discount_settings (discount_type, percent)
+     VALUES ('Senior', 20), ('PWD', 20), ('Student', 20)
+     ON CONFLICT (discount_type) DO NOTHING`,
+  );
+  const { rows } = await query(
+    `SELECT discount_type, percent
+     FROM discount_settings`,
+  );
+  const rates = { Senior: 20, PWD: 20, Student: 20 };
+  for (const row of rows) {
+    rates[row.discount_type] = Number(row.percent);
+  }
+  return rates;
+}
+
+function discountedAmount(regularFare, percent) {
+  return Math.round(Number(regularFare) * (1 - Number(percent) / 100) * 100) / 100;
+}
+
+async function softDeleteDiscountedSegment(routeId, from, to) {
+  await query(
+    `UPDATE discounted_fares
+     SET deleted_at = NOW()
+     WHERE route_id = $1
+       AND from_stop = $2
+       AND to_stop = $3
+       AND deleted_at IS NULL`,
+    [routeId, from, to],
+  );
+}
+
+async function syncDiscountedForSegment(routeId, from, to, fare) {
+  const rates = await loadDiscountRates();
+  const synced = [];
+  for (const type of DISCOUNT_TYPE_LIST) {
+    const amount = discountedAmount(fare, rates[type] ?? 20);
+    const { rows: updated } = await query(
+      `UPDATE discounted_fares
+       SET fare = $5
+       WHERE route_id = $1
+         AND discount_type = $2
+         AND from_stop = $3
+         AND to_stop = $4
+         AND deleted_at IS NULL
+       RETURNING id, route_id, discount_type, from_stop, to_stop, fare`,
+      [routeId, type, from, to, amount],
+    );
+    if (updated[0]) {
+      synced.push(mapDiscountedFare(updated[0]));
+      continue;
+    }
+    const { rows: inserted } = await query(
+      `INSERT INTO discounted_fares (route_id, discount_type, from_stop, to_stop, fare)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, route_id, discount_type, from_stop, to_stop, fare`,
+      [routeId, type, from, to, amount],
+    );
+    synced.push(mapDiscountedFare(inserted[0]));
+  }
+  return synced;
 }
 
 /** Conductor shows Active in admin while the mobile app is open and heartbeating. */
@@ -119,12 +187,101 @@ router.post(
     if (!employee || employee.password !== password) {
       return res.status(401).json({ error: 'Invalid employee ID or password' });
     }
+    if (employee.role === 'Inspector') {
+      return res.status(403).json({ error: 'Use Inspector Mode to sign in with this account' });
+    }
+    if (employee.role === 'Cashier') {
+      return res.status(403).json({ error: 'Use Remittance Mode to sign in with this account' });
+    }
+    if (employee.role !== 'Conductor') {
+      return res.status(403).json({ error: 'This account cannot sign in as a conductor' });
+    }
 
     const present = await touchConductorPresence(employee.id, true);
 
     res.json({
       ok: true,
       conductor: {
+        id: employee.id,
+        name: employee.name,
+        role: employee.role,
+        route: employee.assigned_route,
+        status: present?.status || 'Active',
+      },
+    });
+  }),
+);
+
+router.post(
+  '/auth/inspector-login',
+  asyncHandler(async (req, res) => {
+    const employeeId = String(req.body?.employeeId || '').trim().toUpperCase();
+    const password = String(req.body?.password || '');
+
+    if (!employeeId || !password) {
+      return res.status(400).json({ error: 'Employee ID and password are required' });
+    }
+
+    const { rows } = await query(
+      `SELECT id, name, role, assigned_route, password
+       FROM employees
+       WHERE upper(id) = $1
+         AND status <> 'Deleted'`,
+      [employeeId],
+    );
+    const employee = rows[0];
+    if (!employee || employee.password !== password) {
+      return res.status(401).json({ error: 'Invalid employee ID or password' });
+    }
+    if (employee.role !== 'Inspector') {
+      return res.status(403).json({ error: 'This account is not an inspector' });
+    }
+
+    const present = await touchConductorPresence(employee.id, true);
+
+    res.json({
+      ok: true,
+      inspector: {
+        id: employee.id,
+        name: employee.name,
+        role: employee.role,
+        route: employee.assigned_route,
+        status: present?.status || 'Active',
+      },
+    });
+  }),
+);
+
+router.post(
+  '/auth/cashier-login',
+  asyncHandler(async (req, res) => {
+    const employeeId = String(req.body?.employeeId || '').trim().toUpperCase();
+    const password = String(req.body?.password || '');
+
+    if (!employeeId || !password) {
+      return res.status(400).json({ error: 'Employee ID and password are required' });
+    }
+
+    const { rows } = await query(
+      `SELECT id, name, role, assigned_route, password
+       FROM employees
+       WHERE upper(id) = $1
+         AND status <> 'Deleted'`,
+      [employeeId],
+    );
+    const employee = rows[0];
+    if (!employee || employee.password !== password) {
+      return res.status(401).json({ error: 'Invalid employee ID or password' });
+    }
+    if (employee.role !== 'Cashier') {
+      return res.status(403).json({ error: 'This account is not a cashier' });
+    }
+
+    const present = await touchConductorPresence(employee.id, true);
+
+    res.json({
+      ok: true,
+      cashier: {
         id: employee.id,
         name: employee.name,
         role: employee.role,
@@ -166,7 +323,7 @@ router.get(
       query('SELECT name, tagline FROM company ORDER BY id LIMIT 1'),
       query(`
         SELECT
-          (SELECT COUNT(*)::int FROM trips WHERE status = 'Active') AS active_trips,
+          (SELECT COUNT(*)::int FROM trips WHERE status IN ('Active', 'Ending')) AS active_trips,
           (SELECT COUNT(*)::int FROM buses WHERE status = 'On Trip') AS active_buses,
           (SELECT COUNT(*)::int FROM employees
              WHERE role = 'Conductor'
@@ -180,17 +337,17 @@ router.get(
       `),
       query(`
         SELECT id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-               issued_at, conductor_name, bus_id
+               discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id
         FROM tickets
         ORDER BY issued_at DESC
         LIMIT 20
       `),
       query(`
         SELECT tk.id, tk.trip_id, tk.route_id, tk.from_stop, tk.to_stop, tk.fare, tk.base_fare,
-               tk.discount_applied, tk.issued_at, tk.conductor_name, tk.bus_id
+               tk.discount_applied, tk.discount_type, tk.baggage_fee, tk.print_count, tk.issued_at, tk.conductor_name, tk.bus_id
         FROM tickets tk
         JOIN trips t ON t.id = tk.trip_id
-        WHERE t.status = 'Active'
+        WHERE t.status IN ('Active', 'Ending')
         ORDER BY tk.issued_at DESC
         LIMIT 50
       `),
@@ -203,7 +360,7 @@ router.get(
         FROM trips t
         JOIN routes r ON r.id = t.route_id
         JOIN buses b ON b.id = t.bus_id
-        WHERE t.status = 'Active'
+        WHERE t.status IN ('Active', 'Ending')
         ORDER BY t.started_at DESC
       `),
       query(`
@@ -263,6 +420,11 @@ router.post(
       adminPassword,
     } = req.body ?? {};
 
+    const allowedRoles = new Set(['Conductor', 'Inspector', 'Cashier']);
+    const nextRole = String(role || 'Conductor').trim();
+    if (!allowedRoles.has(nextRole)) {
+      return res.status(400).json({ error: 'Role must be Conductor, Inspector, or Cashier' });
+    }
     if (!name?.trim()) {
       return res.status(400).json({ error: 'Name is required' });
     }
@@ -273,18 +435,23 @@ router.post(
       return res.status(401).json({ error: 'Incorrect admin password' });
     }
 
-    const { rows: next } = await query(`
-      SELECT 'EMP-' || LPAD((COALESCE(MAX(SUBSTRING(id FROM 5)::int), 0) + 1)::text, 3, '0') AS id
+    const idPrefix =
+      nextRole === 'Inspector' ? 'INS' : nextRole === 'Cashier' ? 'CSH' : 'EMP';
+    const { rows: next } = await query(
+      `
+      SELECT '${idPrefix}-' || LPAD((COALESCE(MAX(SUBSTRING(id FROM 5)::int), 0) + 1)::text, 3, '0') AS id
       FROM employees
-      WHERE id ~ '^EMP-[0-9]+$'
-    `);
+      WHERE id ~ ('^' || $1 || '-[0-9]+$')
+    `,
+      [idPrefix],
+    );
 
     const id = next[0].id;
     const { rows } = await query(
       `INSERT INTO employees (id, name, role, assigned_route, status, password, last_seen_at)
        VALUES ($1, $2, $3, $4, 'Inactive', $5, NULL)
        RETURNING ${EMPLOYEE_SELECT}`,
-      [id, name.trim(), role, route, String(password)],
+      [id, name.trim(), nextRole, route, String(password)],
     );
     res.status(201).json(mapEmployee(rows[0]));
   }),
@@ -295,6 +462,7 @@ router.put(
   asyncHandler(async (req, res) => {
     const { name, role, route, password, adminPassword } = req.body ?? {};
     const changingPassword = password != null && String(password).length > 0;
+    const nextRole = role == null ? null : String(role).trim();
 
     if (!isAdminPassword(adminPassword)) {
       return res.status(401).json({ error: 'Incorrect admin password' });
@@ -302,6 +470,9 @@ router.put(
 
     if (changingPassword && String(password).length < 4) {
       return res.status(400).json({ error: 'Employee password must be at least 4 characters' });
+    }
+    if (nextRole != null && !['Conductor', 'Inspector', 'Cashier'].includes(nextRole)) {
+      return res.status(400).json({ error: 'Role must be Conductor, Inspector, or Cashier' });
     }
 
     const { rows } = await query(
@@ -316,7 +487,7 @@ router.put(
        WHERE id = $1
          AND status <> 'Deleted'
        RETURNING ${EMPLOYEE_SELECT}`,
-      [req.params.id, name ?? null, role ?? null, route ?? null, password ?? null],
+      [req.params.id, name ?? null, nextRole, route ?? null, password ?? null],
     );
     if (!rows[0]) return res.status(404).json({ error: 'Employee not found' });
     res.json(mapEmployee(rows[0]));
@@ -333,7 +504,7 @@ router.delete(
     const activeTrip = await query(
       `SELECT COUNT(*)::int AS count
        FROM trips
-       WHERE conductor_id = $1 AND status IN ('Active', 'Pending')`,
+       WHERE conductor_id = $1 AND status IN ('Active', 'Pending', 'Ending')`,
       [req.params.id],
     );
     if (activeTrip.rows[0].count > 0) {
@@ -456,7 +627,7 @@ router.delete(
     const activeTrip = await query(
       `SELECT COUNT(*)::int AS count
        FROM trips
-       WHERE route_id = $1 AND status IN ('Active', 'Pending')`,
+       WHERE route_id = $1 AND status IN ('Active', 'Pending', 'Ending')`,
       [req.params.id],
     );
     if (activeTrip.rows[0].count > 0) {
@@ -524,7 +695,14 @@ router.post(
          RETURNING id, route_id, from_stop, to_stop, fare`,
         [routeId, from, to, Number(fare)],
       );
-      res.status(201).json(mapFare(rows[0]));
+      const created = mapFare(rows[0]);
+      const discountedFares = await syncDiscountedForSegment(
+        created.routeId,
+        created.from,
+        created.to,
+        created.fare,
+      );
+      res.status(201).json({ ...created, discountedFares });
     } catch (err) {
       if (err?.code === '23505') {
         return res.status(409).json({ error: 'This fare already exists' });
@@ -537,7 +715,22 @@ router.post(
 router.put(
   '/fares/:id',
   asyncHandler(async (req, res) => {
-    const { routeId, from, to, fare } = req.body ?? {};
+    const { routeId, from, to, fare, adminPassword } = req.body ?? {};
+    if (!isAdminPassword(adminPassword)) {
+      return res.status(401).json({ error: 'Incorrect admin password' });
+    }
+
+    const { rows: existingRows } = await query(
+      `SELECT id, route_id, from_stop, to_stop, fare
+       FROM fares
+       WHERE id = $1
+         AND deleted_at IS NULL
+       LIMIT 1`,
+      [req.params.id],
+    );
+    if (!existingRows[0]) return res.status(404).json({ error: 'Fare not found' });
+    const previous = mapFare(existingRows[0]);
+
     const { rows } = await query(
       `UPDATE fares
        SET route_id = COALESCE($2, route_id),
@@ -550,7 +743,24 @@ router.put(
       [req.params.id, routeId ?? null, from ?? null, to ?? null, fare == null ? null : Number(fare)],
     );
     if (!rows[0]) return res.status(404).json({ error: 'Fare not found' });
-    res.json(mapFare(rows[0]));
+
+    const updated = mapFare(rows[0]);
+    const segmentChanged =
+      previous.routeId !== updated.routeId ||
+      previous.from !== updated.from ||
+      previous.to !== updated.to;
+
+    if (segmentChanged) {
+      await softDeleteDiscountedSegment(previous.routeId, previous.from, previous.to);
+    }
+
+    const discountedFares = await syncDiscountedForSegment(
+      updated.routeId,
+      updated.from,
+      updated.to,
+      updated.fare,
+    );
+    res.json({ ...updated, discountedFares });
   }),
 );
 
@@ -565,10 +775,11 @@ router.delete(
       `UPDATE fares
        SET deleted_at = NOW()
        WHERE id = $1 AND deleted_at IS NULL
-       RETURNING id`,
+       RETURNING id, route_id, from_stop, to_stop`,
       [req.params.id],
     );
     if (!rows[0]) return res.status(404).json({ error: 'Fare not found' });
+    await softDeleteDiscountedSegment(rows[0].route_id, rows[0].from_stop, rows[0].to_stop);
     res.status(204).end();
   }),
 );
@@ -619,7 +830,7 @@ router.delete(
     const activeTrip = await query(
       `SELECT COUNT(*)::int AS count
        FROM trips
-       WHERE bus_id = $1 AND status IN ('Active', 'Pending')`,
+       WHERE bus_id = $1 AND status IN ('Active', 'Pending', 'Ending')`,
       [req.params.id],
     );
     if (activeTrip.rows[0].count > 0) {
@@ -662,6 +873,264 @@ router.get(
 );
 
 router.get(
+  '/discounted-fares',
+  asyncHandler(async (req, res) => {
+    const discountType = String(req.query.type || '').trim();
+    const params = [];
+    let where = `WHERE f.deleted_at IS NULL AND r.status <> 'Deleted'`;
+    if (discountType) {
+      if (!DISCOUNT_TYPES.has(discountType)) {
+        return res.status(400).json({ error: 'type must be Senior, PWD, or Student' });
+      }
+      params.push(discountType);
+      where += ` AND f.discount_type = $${params.length}`;
+    }
+    const { rows } = await query(
+      `SELECT f.id, f.route_id, f.discount_type, f.from_stop, f.to_stop, f.fare
+       FROM discounted_fares f
+       JOIN routes r ON r.id = f.route_id
+       ${where}
+       ORDER BY f.discount_type, f.route_id, f.from_stop, f.to_stop`,
+      params,
+    );
+    res.json(rows.map(mapDiscountedFare));
+  }),
+);
+
+router.post(
+  '/discounted-fares',
+  asyncHandler(async (req, res) => {
+    const { routeId, discountType, from, to, fare, adminPassword } = req.body ?? {};
+    if (!isAdminPassword(adminPassword)) {
+      return res.status(401).json({ error: 'Incorrect admin password' });
+    }
+    if (!routeId || !discountType || !from || !to || fare == null) {
+      return res.status(400).json({ error: 'routeId, discountType, from, to, and fare are required' });
+    }
+    if (!DISCOUNT_TYPES.has(discountType)) {
+      return res.status(400).json({ error: 'discountType must be Senior, PWD, or Student' });
+    }
+    if (from === to) {
+      return res.status(400).json({ error: 'From and To stops must be different' });
+    }
+    const existing = await query(
+      `SELECT id FROM discounted_fares
+       WHERE route_id = $1 AND discount_type = $2 AND from_stop = $3 AND to_stop = $4
+         AND deleted_at IS NULL
+       LIMIT 1`,
+      [routeId, discountType, from, to],
+    );
+    if (existing.rows[0]) {
+      return res.status(409).json({ error: 'This discounted fare already exists' });
+    }
+    try {
+      const { rows } = await query(
+        `INSERT INTO discounted_fares (route_id, discount_type, from_stop, to_stop, fare)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, route_id, discount_type, from_stop, to_stop, fare`,
+        [routeId, discountType, from, to, Number(fare)],
+      );
+      res.status(201).json(mapDiscountedFare(rows[0]));
+    } catch (err) {
+      if (err?.code === '23505') {
+        return res.status(409).json({ error: 'This discounted fare already exists' });
+      }
+      throw err;
+    }
+  }),
+);
+
+router.put(
+  '/discounted-fares/:id',
+  asyncHandler(async (req, res) => {
+    const { routeId, discountType, from, to, fare, adminPassword } = req.body ?? {};
+    if (!isAdminPassword(adminPassword)) {
+      return res.status(401).json({ error: 'Incorrect admin password' });
+    }
+    if (discountType && !DISCOUNT_TYPES.has(discountType)) {
+      return res.status(400).json({ error: 'discountType must be Senior, PWD, or Student' });
+    }
+    const { rows } = await query(
+      `UPDATE discounted_fares
+       SET route_id = COALESCE($2, route_id),
+           discount_type = COALESCE($3, discount_type),
+           from_stop = COALESCE($4, from_stop),
+           to_stop = COALESCE($5, to_stop),
+           fare = COALESCE($6, fare)
+       WHERE id = $1
+         AND deleted_at IS NULL
+       RETURNING id, route_id, discount_type, from_stop, to_stop, fare`,
+      [
+        req.params.id,
+        routeId ?? null,
+        discountType ?? null,
+        from ?? null,
+        to ?? null,
+        fare == null ? null : Number(fare),
+      ],
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Discounted fare not found' });
+    res.json(mapDiscountedFare(rows[0]));
+  }),
+);
+
+router.delete(
+  '/discounted-fares/:id',
+  asyncHandler(async (req, res) => {
+    if (!isAdminPassword(req.body?.password)) {
+      return res.status(401).json({ error: 'Incorrect password' });
+    }
+    const { rows } = await query(
+      `UPDATE discounted_fares
+       SET deleted_at = NOW()
+       WHERE id = $1 AND deleted_at IS NULL
+       RETURNING id`,
+      [req.params.id],
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Discounted fare not found' });
+    res.status(204).end();
+  }),
+);
+
+router.get(
+  '/discounted-fares/lookup',
+  asyncHandler(async (req, res) => {
+    const { routeId, from, to, type } = req.query;
+    if (!routeId || !from || !to || !type) {
+      return res.status(400).json({ error: 'routeId, from, to, and type are required' });
+    }
+    if (!DISCOUNT_TYPES.has(String(type))) {
+      return res.status(400).json({ error: 'type must be Senior, PWD, or Student' });
+    }
+    const { rows } = await query(
+      `SELECT fare FROM discounted_fares
+       WHERE route_id = $1
+         AND discount_type = $2
+         AND deleted_at IS NULL
+         AND ((from_stop = $3 AND to_stop = $4) OR (from_stop = $4 AND to_stop = $3))
+       LIMIT 1`,
+      [routeId, type, from, to],
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'No discounted fare found for this segment' });
+    res.json({ fare: Number(rows[0].fare) });
+  }),
+);
+
+router.get(
+  '/discount-settings',
+  asyncHandler(async (_req, res) => {
+    await query(`
+      INSERT INTO discount_settings (discount_type, percent)
+      VALUES ('Senior', 20), ('PWD', 20), ('Student', 20)
+      ON CONFLICT (discount_type) DO NOTHING
+    `);
+    const { rows } = await query(
+      `SELECT discount_type, percent
+       FROM discount_settings
+       ORDER BY CASE discount_type
+         WHEN 'Senior' THEN 1
+         WHEN 'PWD' THEN 2
+         WHEN 'Student' THEN 3
+         ELSE 4
+       END`,
+    );
+    res.json(
+      rows.map((row) => ({
+        discountType: row.discount_type,
+        percent: Number(row.percent),
+      })),
+    );
+  }),
+);
+
+router.put(
+  '/discount-settings',
+  asyncHandler(async (req, res) => {
+    const { adminPassword, rates } = req.body ?? {};
+    if (!isAdminPassword(adminPassword)) {
+      return res.status(401).json({ error: 'Incorrect admin password' });
+    }
+    if (!rates || typeof rates !== 'object') {
+      return res.status(400).json({ error: 'rates object is required' });
+    }
+
+    const nextRates = {};
+    for (const type of DISCOUNT_TYPES) {
+      if (rates[type] == null || rates[type] === '') {
+        return res.status(400).json({ error: `${type} percent is required` });
+      }
+      const percent = Number(rates[type]);
+      if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+        return res.status(400).json({ error: `${type} percent must be between 0 and 100` });
+      }
+      nextRates[type] = Math.round(percent * 100) / 100;
+    }
+
+    await query('BEGIN');
+    try {
+      for (const [type, percent] of Object.entries(nextRates)) {
+        await query(
+          `INSERT INTO discount_settings (discount_type, percent)
+           VALUES ($1, $2)
+           ON CONFLICT (discount_type)
+           DO UPDATE SET percent = EXCLUDED.percent`,
+          [type, percent],
+        );
+      }
+
+      const { rows: regular } = await query(
+        `SELECT route_id, from_stop, to_stop, fare
+         FROM fares
+         WHERE deleted_at IS NULL`,
+      );
+
+      await query(`DELETE FROM discounted_fares`);
+      for (const [type, percent] of Object.entries(nextRates)) {
+        const multiplier = 1 - percent / 100;
+        for (const fare of regular) {
+          const discounted = Math.round(Number(fare.fare) * multiplier * 100) / 100;
+          await query(
+            `INSERT INTO discounted_fares (route_id, discount_type, from_stop, to_stop, fare)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [fare.route_id, type, fare.from_stop, fare.to_stop, discounted],
+          );
+        }
+      }
+
+      await query('COMMIT');
+    } catch (err) {
+      await query('ROLLBACK');
+      throw err;
+    }
+
+    const { rows } = await query(
+      `SELECT discount_type, percent
+       FROM discount_settings
+       ORDER BY CASE discount_type
+         WHEN 'Senior' THEN 1
+         WHEN 'PWD' THEN 2
+         WHEN 'Student' THEN 3
+         ELSE 4
+       END`,
+    );
+    const { rows: discountedRows } = await query(
+      `SELECT id, route_id, discount_type, from_stop, to_stop, fare
+       FROM discounted_fares
+       WHERE deleted_at IS NULL
+       ORDER BY discount_type, route_id, from_stop, to_stop`,
+    );
+
+    res.json({
+      settings: rows.map((row) => ({
+        discountType: row.discount_type,
+        percent: Number(row.percent),
+      })),
+      discountedFares: discountedRows.map(mapDiscountedFare),
+    });
+  }),
+);
+
+router.get(
   '/trips/active',
   asyncHandler(async (_req, res) => {
     const { rows } = await query(`
@@ -673,7 +1142,7 @@ router.get(
       FROM trips t
       JOIN routes r ON r.id = t.route_id
       JOIN buses b ON b.id = t.bus_id
-      WHERE t.status = 'Active'
+      WHERE t.status IN ('Active', 'Ending')
       ORDER BY t.started_at DESC
     `);
     res.json(rows.map(mapTrip));
@@ -716,6 +1185,310 @@ const TRIP_DETAIL_SELECT = `
   JOIN buses b ON b.id = t.bus_id
 `;
 
+/** Active trip + tickets for inspector boarding checks. */
+router.get(
+  '/inspector/active-trip',
+  asyncHandler(async (_req, res) => {
+    const { rows } = await query(`
+      ${TRIP_DETAIL_SELECT}
+      WHERE t.status IN ('Active', 'Ending')
+      ORDER BY t.started_at DESC
+      LIMIT 1
+    `);
+    if (!rows[0]) {
+      return res.json({ trip: null, tickets: [] });
+    }
+
+    const tickets = await query(
+      `SELECT id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
+              discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id
+       FROM tickets
+       WHERE trip_id = $1
+       ORDER BY issued_at DESC`,
+      [rows[0].id],
+    );
+
+    res.json({
+      trip: mapTrip(rows[0]),
+      tickets: tickets.rows.map(mapTicket),
+    });
+  }),
+);
+
+/** Conductor homepage: today's summary + ended trips. */
+router.get(
+  '/trips/conductor-day',
+  asyncHandler(async (req, res) => {
+    const conductorId = String(req.query.conductorId || '').trim();
+    if (!conductorId) {
+      return res.status(400).json({ error: 'conductorId is required' });
+    }
+
+    const date =
+      req.query.date ||
+      new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+
+    const { rows } = await query(
+      `
+      SELECT t.id, t.route_id, r.name AS route_name, t.bus_id, b.plate AS bus_plate,
+             t.conductor_id, t.conductor_name, t.status, t.started_at, t.ended_at,
+             r.stops,
+             (SELECT COUNT(*)::int FROM tickets tk WHERE tk.trip_id = t.id) AS ticket_count,
+             (SELECT COALESCE(SUM(fare), 0)::float FROM tickets tk WHERE tk.trip_id = t.id) AS earnings
+      FROM trips t
+      JOIN routes r ON r.id = t.route_id
+      JOIN buses b ON b.id = t.bus_id
+      WHERE t.conductor_id = $1
+        AND (timezone('Asia/Manila', t.started_at))::date = $2::date
+        AND t.status IN ('Active', 'Ending', 'Ended')
+      ORDER BY t.started_at DESC
+    `,
+      [conductorId, date],
+    );
+
+    const trips = rows.map(mapTrip);
+    const pastTrips = trips.filter((trip) => trip.status === 'Ended');
+    const summary = trips.reduce(
+      (acc, trip) => {
+        acc.totalTrips += 1;
+        acc.totalTickets += Number(trip.ticketCount || 0);
+        acc.totalEarnings += Number(trip.earnings || 0);
+        return acc;
+      },
+      { totalTrips: 0, totalTickets: 0, totalEarnings: 0 },
+    );
+    summary.totalEarnings = Number(summary.totalEarnings.toFixed(2));
+
+    res.json({
+      date,
+      summary,
+      pastTrips,
+      trips,
+    });
+  }),
+);
+
+function manilaBusinessDate(value) {
+  return (
+    value ||
+    new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
+  );
+}
+
+function mapRemittance(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    conductorId: row.conductor_id,
+    conductorName: row.conductor_name,
+    cashierId: row.cashier_id,
+    cashierName: row.cashier_name,
+    businessDate: row.business_date,
+    totalEarnings: Number(row.total_earnings || 0),
+    totalTrips: Number(row.total_trips || 0),
+    totalTickets: Number(row.total_tickets || 0),
+    remittedAt: row.remitted_at,
+    status: row.status,
+  };
+}
+
+router.get(
+  '/remittances/day-status',
+  asyncHandler(async (req, res) => {
+    const conductorId = String(req.query.conductorId || '').trim().toUpperCase();
+    if (!conductorId) {
+      return res.status(400).json({ error: 'conductorId is required' });
+    }
+    const date = manilaBusinessDate(req.query.date);
+
+    const { rows } = await query(
+      `SELECT id, conductor_id, conductor_name, cashier_id, cashier_name, business_date,
+              total_earnings, total_trips, total_tickets, remitted_at, status
+       FROM daily_remittances
+       WHERE conductor_id = $1
+         AND business_date = $2::date
+         AND status = 'Remitted'
+       LIMIT 1`,
+      [conductorId, date],
+    );
+
+    res.json({
+      date,
+      locked: Boolean(rows[0]),
+      remittance: mapRemittance(rows[0]),
+    });
+  }),
+);
+
+router.get(
+  '/remittances/locked-today',
+  asyncHandler(async (req, res) => {
+    const date = manilaBusinessDate(req.query.date);
+    const { rows } = await query(
+      `SELECT id, conductor_id, conductor_name, cashier_id, cashier_name, business_date,
+              total_earnings, total_trips, total_tickets, remitted_at, status
+       FROM daily_remittances
+       WHERE business_date = $1::date
+         AND status = 'Remitted'
+       ORDER BY conductor_name ASC`,
+      [date],
+    );
+    res.json({
+      date,
+      locked: rows.map(mapRemittance),
+    });
+  }),
+);
+
+router.post(
+  '/remittances/unlock',
+  asyncHandler(async (req, res) => {
+    const conductorId = String(req.body?.conductorId || '').trim().toUpperCase();
+    const adminPassword = req.body?.adminPassword;
+    const date = manilaBusinessDate(req.body?.date);
+
+    if (!conductorId) {
+      return res.status(400).json({ error: 'conductorId is required' });
+    }
+    if (!isAdminPassword(adminPassword)) {
+      return res.status(401).json({ error: 'Incorrect admin password' });
+    }
+
+    const { rows } = await query(
+      `UPDATE daily_remittances
+       SET status = 'Unlocked'
+       WHERE conductor_id = $1
+         AND business_date = $2::date
+         AND status = 'Remitted'
+       RETURNING id, conductor_id, conductor_name, cashier_id, cashier_name, business_date,
+                 total_earnings, total_trips, total_tickets, remitted_at, status`,
+      [conductorId, date],
+    );
+
+    if (!rows[0]) {
+      return res.status(404).json({ error: 'No locked remittance found for this conductor today' });
+    }
+
+    res.json({
+      ok: true,
+      locked: false,
+      remittance: mapRemittance(rows[0]),
+    });
+  }),
+);
+
+router.post(
+  '/remittances/confirm',
+  asyncHandler(async (req, res) => {
+    const conductorId = String(req.body?.conductorId || '').trim().toUpperCase();
+    const cashierId = String(req.body?.cashierId || '').trim().toUpperCase();
+    const date = manilaBusinessDate(req.body?.date);
+
+    if (!conductorId || !cashierId) {
+      return res.status(400).json({ error: 'conductorId and cashierId are required' });
+    }
+
+    const [conductorResult, cashierResult, openTrip, existing] = await Promise.all([
+      query(
+        `SELECT id, name, role FROM employees WHERE id = $1 AND status <> 'Deleted'`,
+        [conductorId],
+      ),
+      query(
+        `SELECT id, name, role FROM employees WHERE id = $1 AND status <> 'Deleted'`,
+        [cashierId],
+      ),
+      query(
+        `SELECT id, status FROM trips
+         WHERE conductor_id = $1 AND status IN ('Active', 'Pending', 'Ending')
+         LIMIT 1`,
+        [conductorId],
+      ),
+      query(
+        `SELECT id, status FROM daily_remittances
+         WHERE conductor_id = $1 AND business_date = $2::date
+         LIMIT 1`,
+        [conductorId, date],
+      ),
+    ]);
+
+    const conductor = conductorResult.rows[0];
+    const cashier = cashierResult.rows[0];
+    if (!conductor || conductor.role !== 'Conductor') {
+      return res.status(404).json({ error: 'Conductor not found' });
+    }
+    if (!cashier || cashier.role !== 'Cashier') {
+      return res.status(403).json({ error: 'Cashier account required' });
+    }
+    if (openTrip.rows[0]) {
+      return res.status(409).json({
+        error: 'Cannot remit while the conductor still has an open trip. End the trip first.',
+      });
+    }
+    if (existing.rows[0]?.status === 'Remitted') {
+      return res.status(409).json({ error: 'This conductor has already remitted for today' });
+    }
+
+    const { rows: tripRows } = await query(
+      `
+      SELECT
+        COUNT(*)::int AS total_trips,
+        COALESCE(SUM(ticket_count), 0)::int AS total_tickets,
+        COALESCE(SUM(earnings), 0)::float AS total_earnings
+      FROM (
+        SELECT
+          (SELECT COUNT(*)::int FROM tickets tk WHERE tk.trip_id = t.id) AS ticket_count,
+          (SELECT COALESCE(SUM(fare), 0)::float FROM tickets tk WHERE tk.trip_id = t.id) AS earnings
+        FROM trips t
+        WHERE t.conductor_id = $1
+          AND (timezone('Asia/Manila', t.started_at))::date = $2::date
+          AND t.status IN ('Active', 'Ending', 'Ended')
+      ) day_trips
+    `,
+      [conductorId, date],
+    );
+
+    const totals = tripRows[0] || { total_trips: 0, total_tickets: 0, total_earnings: 0 };
+    const remittanceId = `REM-${date.replace(/-/g, '')}-${conductorId}`;
+
+    const { rows } = await query(
+      `
+      INSERT INTO daily_remittances
+        (id, conductor_id, conductor_name, cashier_id, cashier_name, business_date,
+         total_earnings, total_trips, total_tickets, status)
+      VALUES ($1, $2, $3, $4, $5, $6::date, $7, $8, $9, 'Remitted')
+      ON CONFLICT (conductor_id, business_date)
+      DO UPDATE SET
+        cashier_id = EXCLUDED.cashier_id,
+        cashier_name = EXCLUDED.cashier_name,
+        total_earnings = EXCLUDED.total_earnings,
+        total_trips = EXCLUDED.total_trips,
+        total_tickets = EXCLUDED.total_tickets,
+        remitted_at = NOW(),
+        status = 'Remitted'
+      RETURNING id, conductor_id, conductor_name, cashier_id, cashier_name, business_date,
+                total_earnings, total_trips, total_tickets, remitted_at, status
+    `,
+      [
+        remittanceId,
+        conductor.id,
+        conductor.name,
+        cashier.id,
+        cashier.name,
+        date,
+        Number(totals.total_earnings || 0),
+        Number(totals.total_trips || 0),
+        Number(totals.total_tickets || 0),
+      ],
+    );
+
+    res.status(201).json({
+      ok: true,
+      locked: true,
+      remittance: mapRemittance(rows[0]),
+    });
+  }),
+);
+
 /** Restore an in-progress trip after app reinstall / cleared local storage. */
 router.get(
   '/trips/current',
@@ -727,7 +1500,7 @@ router.get(
 
     const { rows } = await query(
       `${TRIP_DETAIL_SELECT}
-       WHERE t.status IN ('Active', 'Pending')
+       WHERE t.status IN ('Active', 'Pending', 'Ending')
          AND t.conductor_id = $1
        ORDER BY t.started_at DESC
        LIMIT 1`,
@@ -740,7 +1513,7 @@ router.get(
 
     const tickets = await query(
       `SELECT id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-              issued_at, conductor_name, bus_id
+              discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id
        FROM tickets
        WHERE trip_id = $1
        ORDER BY issued_at DESC`,
@@ -759,8 +1532,9 @@ router.get(
   asyncHandler(async (_req, res) => {
     const { rows } = await query(`
       ${TRIP_DETAIL_SELECT}
-      WHERE t.status = 'Pending'
-      ORDER BY t.started_at ASC
+      WHERE t.status IN ('Pending', 'Ending')
+      ORDER BY CASE t.status WHEN 'Pending' THEN 0 WHEN 'Ending' THEN 1 ELSE 2 END,
+               t.started_at ASC
     `);
     res.json(rows.map(mapTrip));
   }),
@@ -774,21 +1548,33 @@ router.post(
       return res.status(400).json({ error: 'routeId, busId, and conductorId are required' });
     }
 
-    const [routeResult, busResult, conductorResult, openTrip] = await Promise.all([
+    const businessDate = manilaBusinessDate();
+    const [routeResult, busResult, conductorResult, openTrip, remittance] = await Promise.all([
       query(`SELECT id, name, stops FROM routes WHERE id = $1 AND status = 'Active'`, [routeId]),
       query('SELECT id, plate, status FROM buses WHERE id = $1', [busId]),
       query(`SELECT id, name FROM employees WHERE id = $1 AND status <> 'Deleted'`, [conductorId]),
       query(
         `SELECT id FROM trips
-         WHERE status IN ('Active', 'Pending') AND (conductor_id = $1 OR bus_id = $2)
+         WHERE status IN ('Active', 'Pending', 'Ending') AND (conductor_id = $1 OR bus_id = $2)
          LIMIT 1`,
         [conductorId, busId],
+      ),
+      query(
+        `SELECT id FROM daily_remittances
+         WHERE conductor_id = $1
+           AND business_date = $2::date
+           AND status = 'Remitted'
+         LIMIT 1`,
+        [conductorId, businessDate],
       ),
     ]);
 
     if (!routeResult.rows[0]) return res.status(404).json({ error: 'Route not found' });
     if (!busResult.rows[0]) return res.status(404).json({ error: 'Bus not found' });
     if (!conductorResult.rows[0]) return res.status(404).json({ error: 'Conductor not found' });
+    if (remittance.rows[0]) {
+      return res.status(403).json({ error: 'Day already remitted. App is locked until tomorrow.' });
+    }
     if (busResult.rows[0].status !== 'Available') {
       return res.status(409).json({ error: 'Bus is not available' });
     }
@@ -844,6 +1630,41 @@ router.post(
   asyncHandler(async (req, res) => {
     await query('BEGIN');
     try {
+      const { rows: currentRows } = await query(
+        `SELECT id, route_id, bus_id, status
+         FROM trips
+         WHERE id = $1
+           AND status IN ('Pending', 'Ending')
+         LIMIT 1`,
+        [req.params.id],
+      );
+      if (!currentRows[0]) {
+        await query('ROLLBACK');
+        return res.status(404).json({ error: 'Pending trip request not found' });
+      }
+
+      if (currentRows[0].status === 'Ending') {
+        const { rows } = await query(
+          `UPDATE trips
+           SET status = 'Ended', ended_at = NOW()
+           WHERE id = $1 AND status = 'Ending'
+           RETURNING id, bus_id`,
+          [req.params.id],
+        );
+        if (!rows[0]) {
+          await query('ROLLBACK');
+          return res.status(404).json({ error: 'Trip end request not found' });
+        }
+        await query(`UPDATE buses SET status = 'Available' WHERE id = $1`, [rows[0].bus_id]);
+        const detail = await query(
+          `${TRIP_DETAIL_SELECT}
+           WHERE t.id = $1`,
+          [rows[0].id],
+        );
+        await query('COMMIT');
+        return res.json(mapTrip(detail.rows[0]));
+      }
+
       const { rows } = await query(
         `UPDATE trips
          SET status = 'Active', started_at = NOW()
@@ -884,6 +1705,30 @@ router.post(
 router.post(
   '/trips/:id/reject',
   asyncHandler(async (req, res) => {
+    const { rows: currentRows } = await query(
+      `SELECT id, status
+       FROM trips
+       WHERE id = $1
+         AND status IN ('Pending', 'Ending')
+       LIMIT 1`,
+      [req.params.id],
+    );
+    if (!currentRows[0]) {
+      return res.status(404).json({ error: 'Pending trip request not found' });
+    }
+
+    if (currentRows[0].status === 'Ending') {
+      const { rows } = await query(
+        `UPDATE trips
+         SET status = 'Active'
+         WHERE id = $1 AND status = 'Ending'
+         RETURNING id, status`,
+        [req.params.id],
+      );
+      if (!rows[0]) return res.status(404).json({ error: 'Trip end request not found' });
+      return res.json({ ok: true, id: rows[0].id, status: rows[0].status });
+    }
+
     const { rows } = await query(
       `UPDATE trips
        SET status = 'Rejected', ended_at = NOW()
@@ -901,14 +1746,36 @@ router.post(
   asyncHandler(async (req, res) => {
     const { rows } = await query(
       `UPDATE trips
-       SET status = 'Ended', ended_at = NOW()
+       SET status = 'Ending'
        WHERE id = $1 AND status = 'Active'
-       RETURNING id, bus_id`,
+       RETURNING id`,
       [req.params.id],
     );
-    if (!rows[0]) return res.status(404).json({ error: 'Active trip not found' });
-    await query(`UPDATE buses SET status = 'Available' WHERE id = $1`, [rows[0].bus_id]);
-    res.json({ ok: true, id: rows[0].id });
+
+    let tripId = rows[0]?.id;
+    if (!tripId) {
+      const existing = await query(
+        `SELECT id, status
+         FROM trips
+         WHERE id = $1
+         LIMIT 1`,
+        [req.params.id],
+      );
+      if (!existing.rows[0]) {
+        return res.status(404).json({ error: 'Active trip not found' });
+      }
+      if (existing.rows[0].status !== 'Ending') {
+        return res.status(404).json({ error: 'Active trip not found' });
+      }
+      tripId = existing.rows[0].id;
+    }
+
+    const detail = await query(
+      `${TRIP_DETAIL_SELECT}
+       WHERE t.id = $1`,
+      [tripId],
+    );
+    res.json(mapTrip(detail.rows[0]));
   }),
 );
 
@@ -924,7 +1791,7 @@ router.get(
     }
     const { rows } = await query(
       `SELECT id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-              issued_at, conductor_name, bus_id
+              discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id
        FROM tickets
        ${where}
        ORDER BY issued_at DESC
@@ -938,10 +1805,20 @@ router.get(
 router.post(
   '/tickets',
   asyncHandler(async (req, res) => {
-    const { tripId, from, to, fare, baseFare, discountApplied } = req.body ?? {};
+    const { tripId, from, to, fare, baseFare, discountApplied, discountType, baggageFee } = req.body ?? {};
     if (!tripId || !from || !to || fare == null) {
       return res.status(400).json({ error: 'tripId, from, to, and fare are required' });
     }
+
+    const applied = Boolean(discountApplied);
+    const normalizedDiscountType = String(discountType || '').trim();
+    if (applied) {
+      if (!DISCOUNT_TYPES.has(normalizedDiscountType)) {
+        return res.status(400).json({ error: 'discountType must be Senior, PWD, or Student' });
+      }
+    }
+    const savedDiscountType = applied ? normalizedDiscountType : null;
+    const savedBaggageFee = Math.max(0, Number(baggageFee || 0));
 
     const { rows: tripRows } = await query(
       `SELECT t.id, t.route_id, t.bus_id, t.conductor_id, t.conductor_name, t.status
@@ -970,10 +1847,10 @@ router.post(
 
     const { rows } = await query(
       `INSERT INTO tickets
-         (id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied, conductor_name, bus_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         (id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied, discount_type, baggage_fee, conductor_name, bus_id, print_count)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0)
        RETURNING id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-                 issued_at, conductor_name, bus_id`,
+                 discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id`,
       [
         next[0].id,
         tripId,
@@ -981,14 +1858,48 @@ router.post(
         from,
         to,
         Number(fare),
-        baseFare == null ? Number(fare) : Number(baseFare),
-        Boolean(discountApplied),
+        baseFare == null ? Number(fare) - savedBaggageFee : Number(baseFare),
+        applied,
+        savedDiscountType,
+        savedBaggageFee,
         trip.conductor_name,
         trip.bus_id,
       ],
     );
 
     res.status(201).json(mapTicket(rows[0]));
+  }),
+);
+
+router.post(
+  '/tickets/:id/print',
+  asyncHandler(async (req, res) => {
+    const { rows } = await query(
+      `UPDATE tickets
+       SET print_count = print_count + 1
+       WHERE id = $1
+         AND print_count < 3
+       RETURNING id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
+                 discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id`,
+      [req.params.id],
+    );
+    if (rows[0]) {
+      return res.json(mapTicket(rows[0]));
+    }
+
+    const existing = await query(
+      `SELECT id, print_count
+       FROM tickets
+       WHERE id = $1`,
+      [req.params.id],
+    );
+    if (!existing.rows[0]) {
+      return res.status(404).json({ error: 'Ticket not found' });
+    }
+    return res.status(409).json({
+      error: 'Print limit reached',
+      printCount: Number(existing.rows[0].print_count || 0),
+    });
   }),
 );
 
@@ -1015,7 +1926,7 @@ router.get(
         `SELECT COUNT(*)::int AS trips
          FROM trips
          WHERE started_at::date = $1::date
-           AND status IN ('Active', 'Ended', 'Pending')`,
+           AND status IN ('Active', 'Ending', 'Ended', 'Pending')`,
         [date],
       ),
     ]);
@@ -1037,7 +1948,7 @@ router.get(
         JOIN routes r ON r.id = t.route_id
         JOIN buses b ON b.id = t.bus_id
         WHERE t.started_at::date = $1::date
-          AND t.status IN ('Active', 'Ended', 'Pending')
+          AND t.status IN ('Active', 'Ending', 'Ended', 'Pending')
         ORDER BY t.started_at DESC
       `,
         [date],
@@ -1072,7 +1983,7 @@ router.get(
         FROM trips t
         LEFT JOIN tickets tk ON tk.trip_id = t.id
         WHERE t.started_at::date = $1::date
-          AND t.status IN ('Active', 'Ended', 'Pending')
+          AND t.status IN ('Active', 'Ending', 'Ended', 'Pending')
         GROUP BY t.conductor_id, t.conductor_name
         ORDER BY revenue DESC, conductor ASC
       `,
@@ -1099,7 +2010,7 @@ router.get(
 
     const { rows: tickets } = await query(
       `SELECT id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-              issued_at, conductor_name, bus_id
+              discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id
        FROM tickets
        WHERE issued_at::date = $1::date
        ORDER BY issued_at`,
@@ -1118,6 +2029,7 @@ router.get(
           ticketId: ticket.id,
           segment: `${ticket.from} → ${ticket.to}`,
           fare: ticket.fare,
+          discount: DISCOUNT_TYPES.has(ticket.discountType) ? ticket.discountType : '—',
           conductor: ticket.conductor,
           time: ticket.time,
         };

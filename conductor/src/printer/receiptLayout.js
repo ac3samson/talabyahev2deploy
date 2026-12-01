@@ -24,7 +24,11 @@
  * Discount                      20%
  * (Senior)  — or PWD / Student
  *
- * TOTAL FARE                    P20
+ * TOTAL FARE                    P20   (no baggage)
+ * — or with baggage —
+ * Fare                          P20
+ * Baggage                       P50
+ * Total                         P70
  * <one blank line>
  */
 
@@ -114,14 +118,26 @@ export function buildTicketReceipt(ticket) {
     }
   }
 
+  const baggageFee = Number(ticket.baggageFee || 0);
+  const totalFare = Number(ticket.fare || 0);
+  const passengerFare = Math.max(0, totalFare - baggageFee);
+
+  encoder.newline().line('-'.repeat(COLUMNS)).align('left');
+
+  if (baggageFee > 0) {
+    encoder
+      .bold(false)
+      .line(padRow('Fare', money(passengerFare)))
+      .line(padRow('Baggage', money(baggageFee)))
+      .bold(true)
+      .line(padRow('Total', money(totalFare)))
+      .bold(false);
+  } else {
+    encoder.bold(true).line(padRow('TOTAL FARE', money(totalFare))).bold(false);
+  }
+
   encoder
-    .newline()
-    .line('-'.repeat(COLUMNS))
-    .align('left')
-    .bold(true)
-    .line(padRow('TOTAL FARE', money(ticket.fare)))
-    .bold(false)
-    // Three blank text-height lines after TOTAL FARE, then stop.
+    // Three blank text-height lines after total, then stop.
     // No ESC/POS cut — PT-210 has no cutter and cut wastes a long blank strip.
     .line(' ')
     .line(' ')
@@ -153,9 +169,19 @@ export function previewTicketReceipt(ticket) {
     }
   }
 
+  const baggageFee = Number(ticket.baggageFee || 0);
+  const totalFare = Number(ticket.fare || 0);
+  const passengerFare = Math.max(0, totalFare - baggageFee);
+
   lines.push('');
   lines.push('-'.repeat(COLUMNS));
-  lines.push(padRow('TOTAL FARE', money(ticket.fare)));
+  if (baggageFee > 0) {
+    lines.push(padRow('Fare', money(passengerFare)));
+    lines.push(padRow('Baggage', money(baggageFee)));
+    lines.push(padRow('Total', money(totalFare)));
+  } else {
+    lines.push(padRow('TOTAL FARE', money(totalFare)));
+  }
   return lines.join('\n');
 }
 
@@ -164,4 +190,57 @@ function padRow(left, right) {
   const clippedRight = right.length > maxRight ? right.slice(0, maxRight) : right;
   const spaces = Math.max(1, COLUMNS - left.length - clippedRight.length);
   return `${left}${' '.repeat(spaces)}${clippedRight}`;
+}
+
+export function buildInspectorReport({ stop, ticketCount, inspectorName, generatedAt }) {
+  const encoder = new ReceiptPrinterEncoder({
+    columns: COLUMNS,
+    language: 'esc-pos',
+    printerModel: 'mpt-ii',
+  });
+
+  const generated = generatedAt ? new Date(generatedAt) : new Date();
+  const reportDate = formatDate(generated);
+  // Avoid locale narrow spaces (e.g. U+202F) that thermal printers render as "?".
+  const reportTime = generated
+    .toLocaleTimeString('en-PH', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: 'Asia/Manila',
+    })
+    .replace(/[\u00A0\u202F\u2009\u2007]/g, ' ');
+
+  encoder.initialize().align('center').bold(true).line(COMPANY_NAME).bold(false);
+
+  for (const line of COMPANY_ADDRESS_LINES) {
+    encoder.align('center').line(line);
+  }
+
+  encoder
+    .align('center')
+    .newline()
+    .line('-'.repeat(COLUMNS))
+    .bold(true)
+    .line('Inspector Report')
+    .bold(false)
+    .line(reportDate)
+    .newline()
+    .align('left')
+    .line(padRow('Stop', String(stop || '—')))
+    .line(padRow('Tickets', String(ticketCount ?? 0)))
+    .line(padRow('Time', reportTime))
+    .newline()
+    .line('-'.repeat(COLUMNS))
+    .newline()
+    .newline()
+    .newline()
+    .newline()
+    .align('center')
+    .line(String(inspectorName || '—'))
+    .line(' ')
+    .line(' ')
+    .line(' ');
+
+  return encoder.encode();
 }

@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { colors, spacing, fonts } from '../theme';
+import { api } from '../api';
 import PrinterPickerModal from '../components/PrinterPickerModal';
 import {
   getSavedPrinter,
@@ -20,6 +21,8 @@ import {
   savePrinter,
 } from '../printer/bluetoothPrinter';
 
+const MAX_PRINTS = 3;
+
 function friendlyPrintMessage() {
   return 'Please select an appropriate printer and try again.';
 }
@@ -27,13 +30,15 @@ function friendlyPrintMessage() {
 export default function ReceiptScreen({ route, navigation }) {
   const { ticket } = route.params;
   const [printing, setPrinting] = useState(false);
-  const [hasPrinted, setHasPrinted] = useState(false);
+  const [printCount, setPrintCount] = useState(Number(ticket?.printCount || 0));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [printers, setPrinters] = useState([]);
   const [loadingPrinters, setLoadingPrinters] = useState(false);
   const [pickerError, setPickerError] = useState('');
   const allowLeaveRef = useRef(false);
-  const canLeave = hasPrinted && !printing;
+  const printLimitReached = printCount >= MAX_PRINTS;
+  const canLeave = printCount > 0 && !printing;
+  const printLabel = printCount === 0 ? 'Print' : 'Reprint';
 
   useEffect(() => {
     navigation.setOptions({
@@ -95,11 +100,20 @@ export default function ReceiptScreen({ route, navigation }) {
   };
 
   const runPrint = async (printer) => {
+    if (printCount >= MAX_PRINTS) {
+      Alert.alert('Print limit reached', 'This ticket can only be printed 3 times.');
+      return;
+    }
     setPrinting(true);
     try {
       await printTicket(ticket, printer);
       await savePrinter(printer);
-      setHasPrinted(true);
+      try {
+        const updated = await api.tickets.recordPrint(ticket.id);
+        setPrintCount(Math.min(Number(updated.printCount || printCount + 1), MAX_PRINTS));
+      } catch {
+        setPrintCount((count) => Math.min(count + 1, MAX_PRINTS));
+      }
       Alert.alert('Ticket Sent', 'Receipt successfully printed.');
     } catch {
       Alert.alert('Print Error', friendlyPrintMessage(), [
@@ -111,7 +125,16 @@ export default function ReceiptScreen({ route, navigation }) {
     }
   };
 
+  const handlePrintLimitError = () => {
+    Alert.alert('Print limit reached', 'This ticket can only be printed 3 times.');
+  };
+
   const handlePrint = async () => {
+    if (printLimitReached) {
+      handlePrintLimitError();
+      return;
+    }
+
     if (!isPrinterBuildAvailable()) {
       Alert.alert(
         'Custom build required',
@@ -123,10 +146,10 @@ export default function ReceiptScreen({ route, navigation }) {
     try {
       const saved = await getSavedPrinter();
       if (saved?.address) {
-        Alert.alert('Print ticket', `Use ${saved.name || saved.address}?`, [
+        Alert.alert(printCount === 0 ? 'Print ticket' : 'Reprint ticket', `Use ${saved.name || saved.address}?`, [
           { text: 'Change printer', onPress: () => openPrinterPicker() },
           { text: 'Cancel', style: 'cancel' },
-          { text: 'Print', onPress: () => runPrint(saved) },
+          { text: printLabel, onPress: () => runPrint(saved) },
         ]);
         return;
       }
@@ -137,6 +160,11 @@ export default function ReceiptScreen({ route, navigation }) {
   };
 
   const handleSelectPrinter = async (printer) => {
+    if (printLimitReached) {
+      setPickerOpen(false);
+      handlePrintLimitError();
+      return;
+    }
     setPickerOpen(false);
     await runPrint(printer);
   };
@@ -188,23 +216,48 @@ export default function ReceiptScreen({ route, navigation }) {
               </View>
             </>
           )}
-          <View style={styles.fareRow}>
-            <Text style={styles.fareLabel}>TOTAL FARE</Text>
-            <Text style={styles.fareValue}>₱{ticket.fare}</Text>
-          </View>
+          {Number(ticket.baggageFee || 0) > 0 ? (
+            <>
+              <View style={styles.row}>
+                <Text style={styles.rowLabel}>Fare</Text>
+                <Text style={styles.rowValue}>
+                  ₱{Math.max(0, Number(ticket.fare || 0) - Number(ticket.baggageFee || 0))}
+                </Text>
+              </View>
+              <View style={styles.row}>
+                <Text style={styles.rowLabel}>Baggage</Text>
+                <Text style={styles.rowValue}>₱{ticket.baggageFee}</Text>
+              </View>
+              <View style={styles.fareRow}>
+                <Text style={styles.fareLabel}>Total</Text>
+                <Text style={styles.fareValue}>₱{ticket.fare}</Text>
+              </View>
+            </>
+          ) : (
+            <View style={styles.fareRow}>
+              <Text style={styles.fareLabel}>TOTAL FARE</Text>
+              <Text style={styles.fareValue}>₱{ticket.fare}</Text>
+            </View>
+          )}
         </View>
 
-        <TouchableOpacity
-          style={[styles.printButton, printing && styles.printButtonDisabled]}
-          onPress={handlePrint}
-          disabled={printing}
-        >
-          {printing ? (
-            <ActivityIndicator color={colors.red900} />
-          ) : (
-            <Text style={styles.printButtonText}>Print</Text>
-          )}
-        </TouchableOpacity>
+        {printLimitReached ? (
+          <TouchableOpacity style={styles.printErrorButton} onPress={handlePrintLimitError}>
+            <Text style={styles.printErrorButtonText}>Print limit reached</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            style={[styles.printButton, printing && styles.printButtonDisabled]}
+            onPress={handlePrint}
+            disabled={printing}
+          >
+            {printing ? (
+              <ActivityIndicator color={colors.red900} />
+            ) : (
+              <Text style={styles.printButtonText}>{printLabel}</Text>
+            )}
+          </TouchableOpacity>
+        )}
 
         <TouchableOpacity
           style={[styles.button, !canLeave && styles.buttonDisabled]}
@@ -303,6 +356,16 @@ const styles = StyleSheet.create({
   },
   printButtonDisabled: { opacity: 0.6 },
   printButtonText: { fontFamily: fonts.bodyBold, color: colors.red900, fontSize: 16 },
+  printErrorButton: {
+    backgroundColor: colors.red700,
+    padding: spacing.md,
+    borderRadius: 12,
+    alignItems: 'center',
+    minHeight: 48,
+    justifyContent: 'center',
+    marginBottom: spacing.md,
+  },
+  printErrorButtonText: { fontFamily: fonts.bodyBold, color: colors.white, fontSize: 16 },
   button: {
     backgroundColor: colors.red700,
     padding: spacing.md,

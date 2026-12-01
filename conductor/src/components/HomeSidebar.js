@@ -16,6 +16,8 @@ const MENU_ITEMS = [
   { id: 'passengers', label: 'View Passengers', faIcon: 'user-group', requiresTrip: true },
   { id: 'summary', label: 'Trip Summary', faIcon: 'chart-simple', requiresTrip: true },
   { id: 'report', label: 'Issue a Report', faIcon: 'circle-exclamation' },
+  { id: 'inspector', label: 'Inspector Mode', faIcon: 'clipboard-check' },
+  { id: 'remittance', label: 'Remittance Mode', faIcon: 'cash-register', hideWhenTrip: true },
 ];
 
 function MenuIcon({ item }) {
@@ -77,6 +79,12 @@ export default function HomeSidebar({
         case 'report':
           navigation.navigate('Report');
           break;
+        case 'inspector':
+          navigation.navigate('InspectorLogin');
+          break;
+        case 'remittance':
+          navigation.navigate('RemittanceLogin');
+          break;
         default:
           break;
       }
@@ -125,7 +133,11 @@ export default function HomeSidebar({
           </View>
 
           <ScrollView style={styles.menu} showsVerticalScrollIndicator={false}>
-            {MENU_ITEMS.filter((item) => !item.requiresTrip || activeTrip).map((item) => (
+            {MENU_ITEMS.filter((item) => {
+              if (item.requiresTrip && !activeTrip) return false;
+              if (item.hideWhenTrip && activeTrip) return false;
+              return true;
+            }).map((item) => (
               <Pressable
                 key={item.id}
                 style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
