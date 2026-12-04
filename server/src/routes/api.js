@@ -1896,9 +1896,12 @@ router.post(
 
     let ticketId = null;
     const requestedId = String(id || '').trim().toUpperCase();
+    const empMatch = String(trip.conductor_id || '').match(/(\d+)\s*$/);
+    const empNum = empMatch ? Number(empMatch[1]) : null;
     if (requestedId) {
-      if (!/^TKT-\d+$/.test(requestedId)) {
-        return res.status(400).json({ error: 'id must look like TKT-1001' });
+      // Conductor-scoped offline ids: TKT-{empNum}-{seq} e.g. TKT-1-0001
+      if (!/^TKT-\d+-\d+$/.test(requestedId)) {
+        return res.status(400).json({ error: 'id must look like TKT-1-0001' });
       }
       const existing = await query(`SELECT id FROM tickets WHERE id = $1`, [requestedId]);
       if (existing.rows[0]) {
@@ -1906,12 +1909,18 @@ router.post(
       }
       ticketId = requestedId;
     } else {
-      const { rows: next } = await query(`
-        SELECT 'TKT-' || LPAD((COALESCE(MAX(SUBSTRING(id FROM 5)::int), 1000) + 1)::text, 4, '0') AS id
-        FROM tickets
-        WHERE id ~ '^TKT-[0-9]+$'
-      `);
-      ticketId = next[0].id;
+      if (!empNum || !Number.isFinite(empNum) || empNum <= 0) {
+        return res.status(400).json({ error: 'Conductor id is required to allocate a ticket number' });
+      }
+      const prefix = `TKT-${empNum}-`;
+      const { rows: existingIds } = await query(`SELECT id FROM tickets WHERE id LIKE $1`, [`${prefix}%`]);
+      let maxSeq = 0;
+      const seqRe = new RegExp(`^TKT-${empNum}-(\\d+)$`, 'i');
+      for (const row of existingIds) {
+        const m = String(row.id || '').match(seqRe);
+        if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+      }
+      ticketId = `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
     }
 
     const { rows } = await query(

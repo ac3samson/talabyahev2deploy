@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const QUEUE_KEY = 'talabyahe_offline_ticket_queue';
 const FARE_CACHE_PREFIX = 'talabyahe_fare_cache:';
-const TICKET_SEQ_KEY = 'talabyahe_next_ticket_seq';
+const TICKET_SEQ_PREFIX = 'talabyahe_next_ticket_seq:';
 const PENDING_RECEIPT_KEY = 'talabyahe_pending_receipt';
 
 export function isLocalTicketId(id) {
@@ -14,40 +14,65 @@ export function isPendingOfflineTicket(ticket) {
   return !!ticket.pendingSync || isLocalTicketId(ticket.id);
 }
 
-export function parseTicketSeq(id) {
-  const match = String(id || '').match(/^TKT-(\d+)$/i);
-  return match ? Number(match[1]) : null;
+/** EMP-001 → 1, EMP-010 → 10 (no extra zero padding). */
+export function empNumberFromId(employeeId) {
+  const match = String(employeeId || '').match(/(\d+)\s*$/);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** TKT-1-0001 → { empNum: 1, seq: 1 } */
+export function parseConductorTicketId(id) {
+  const match = String(id || '').match(/^TKT-(\d+)-(\d+)$/i);
+  if (!match) return null;
+  return { empNum: Number(match[1]), seq: Number(match[2]) };
+}
+
+function ticketSeqKey(empNum) {
+  return `${TICKET_SEQ_PREFIX}${empNum}`;
 }
 
 export async function noteTicketIdUsed(id) {
-  const n = parseTicketSeq(id);
-  if (n == null) return;
+  const parsed = parseConductorTicketId(id);
+  if (!parsed) return;
   try {
-    const raw = await AsyncStorage.getItem(TICKET_SEQ_KEY);
-    const current = Number(raw) || 1001;
-    if (n >= current) {
-      await AsyncStorage.setItem(TICKET_SEQ_KEY, String(n + 1));
+    const key = ticketSeqKey(parsed.empNum);
+    const raw = await AsyncStorage.getItem(key);
+    const current = Number(raw) || 1;
+    if (parsed.seq >= current) {
+      await AsyncStorage.setItem(key, String(parsed.seq + 1));
     }
   } catch {
     // ignore
   }
 }
 
-/** Allocate a real TKT-#### id for offline issue (synced to server with same id). */
-export async function allocateTicketId(knownIds = []) {
-  let seq = 1001;
+/**
+ * Allocate TKT-{empNum}-{seq} for this conductor.
+ * Sequences are per EMP so offline conductors never collide.
+ */
+export async function allocateTicketId(employeeId, knownIds = []) {
+  const empNum = empNumberFromId(employeeId);
+  if (empNum == null) {
+    throw new Error('Missing conductor employee id for ticket number');
+  }
+  const key = ticketSeqKey(empNum);
+  let seq = 1;
   try {
-    const raw = await AsyncStorage.getItem(TICKET_SEQ_KEY);
+    const raw = await AsyncStorage.getItem(key);
     if (raw != null && Number.isFinite(Number(raw))) seq = Number(raw);
   } catch {
     // ignore
   }
   for (const id of knownIds) {
-    const n = parseTicketSeq(id);
-    if (n != null && n >= seq) seq = n + 1;
+    const parsed = parseConductorTicketId(id);
+    if (parsed && parsed.empNum === empNum && parsed.seq >= seq) {
+      seq = parsed.seq + 1;
+    }
   }
-  const ticketId = `TKT-${String(seq).padStart(4, '0')}`;
-  await AsyncStorage.setItem(TICKET_SEQ_KEY, String(seq + 1));
+  const ticketId = `TKT-${empNum}-${String(seq).padStart(4, '0')}`;
+  await AsyncStorage.setItem(key, String(seq + 1));
   return ticketId;
 }
 

@@ -650,7 +650,7 @@ export function TripProvider({ children }) {
       );
       const regular = roundMoney(baseFare ?? cached?.baseFare ?? passengerFare);
       const total = roundMoney(passengerFare + baggage);
-      const ticketId = await allocateTicketId([
+      const ticketId = await allocateTicketId(conductor?.id || activeTrip.conductorId, [
         ...tickets.map((t) => t.id),
         ...(await loadTicketQueue()).map((q) => q.id || q.localId),
       ]);
