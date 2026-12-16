@@ -16,6 +16,7 @@ import { FontAwesome6 } from '@expo/vector-icons';
 import { colors, spacing, fonts } from '../theme';
 import { useTrip } from '../context/TripContext';
 import { api } from '../api';
+import { formatMoney } from '../utils/money';
 import HomeSidebar from '../components/HomeSidebar';
 import PrinterPickerModal from '../components/PrinterPickerModal';
 import {
@@ -23,12 +24,6 @@ import {
   listBondedPrinters,
 } from '../printer/bluetoothPrinter';
 
-function formatMoney(value) {
-  return `₱${Number(value || 0).toLocaleString('en-PH', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  })}`;
-}
 
 function formatClock(value) {
   if (!value) return '—';
@@ -210,7 +205,7 @@ export default function HomeScreen({ navigation, route }) {
                 <Text style={styles.statLabel}>Passengers</Text>
               </View>
               <View style={styles.stat}>
-                <Text style={styles.statValue}>₱{totalEarnings}</Text>
+                <Text style={styles.statValue}>{formatMoney(totalEarnings)}</Text>
                 <Text style={styles.statLabel}>Earnings</Text>
               </View>
             </View>

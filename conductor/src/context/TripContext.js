@@ -836,7 +836,10 @@ export function TripProvider({ children }) {
     await AsyncStorage.multiRemove([STORAGE_KEY, INSPECTOR_STORAGE_KEY, CASHIER_STORAGE_KEY]);
   };
 
-  const totalEarnings = useMemo(() => tickets.reduce((sum, t) => sum + Number(t.fare || 0), 0), [tickets]);
+  const totalEarnings = useMemo(
+    () => roundMoney(tickets.reduce((sum, t) => sum + Number(t.fare || 0), 0)),
+    [tickets],
+  );
 
   return (
     <TripContext.Provider

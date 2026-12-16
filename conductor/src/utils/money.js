@@ -5,6 +5,15 @@ export function roundMoney(value) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+/** "21.60" — always 2 decimals, no currency symbol. */
 export function formatPeso(value) {
   return roundMoney(value).toFixed(2);
+}
+
+/** "₱1,234.50" — always 2 decimals with thousands separators. */
+export function formatMoney(value) {
+  return `₱${roundMoney(value).toLocaleString('en-PH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }

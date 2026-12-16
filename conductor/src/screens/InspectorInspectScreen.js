@@ -15,6 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, fonts } from '../theme';
 import { api } from '../api';
 import { useTrip } from '../context/TripContext';
+import { formatMoney } from '../utils/money';
 import {
   getSavedPrinter,
   isPrinterBuildAvailable,
@@ -279,7 +280,7 @@ export default function InspectorInspectScreen({ navigation }) {
                   {item.from} → {item.to}
                 </Text>
               </View>
-              <Text style={styles.ticketFare}>₱{item.fare}</Text>
+              <Text style={styles.ticketFare}>{formatMoney(item.fare)}</Text>
             </View>
           )}
         />

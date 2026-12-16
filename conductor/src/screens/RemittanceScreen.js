@@ -12,14 +12,9 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, spacing, fonts } from '../theme';
 import { api } from '../api';
+import { formatMoney } from '../utils/money';
 import { useTrip } from '../context/TripContext';
 
-function formatMoney(value) {
-  return `₱${Number(value || 0).toLocaleString('en-PH', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  })}`;
-}
 
 function formatClock(value) {
   if (!value) return '—';

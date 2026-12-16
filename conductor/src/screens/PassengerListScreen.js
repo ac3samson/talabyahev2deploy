@@ -1,6 +1,7 @@
 import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { colors, spacing, fonts } from '../theme';
 import { useTrip } from '../context/TripContext';
+import { formatMoney } from '../utils/money';
 
 export default function PassengerListScreen() {
   const { tickets } = useTrip();
@@ -18,7 +19,7 @@ export default function PassengerListScreen() {
           <View style={[styles.card, item.pendingSync && styles.cardPending]}>
             <View style={styles.cardHeader}>
               <Text style={styles.ticketId}>{item.id}</Text>
-              <Text style={styles.fare}>₱{item.fare}</Text>
+              <Text style={styles.fare}>{formatMoney(item.fare)}</Text>
             </View>
             <Text style={styles.route}>
               {item.from} → {item.to}

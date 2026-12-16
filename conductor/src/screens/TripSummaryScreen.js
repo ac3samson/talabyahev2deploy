@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { colors, spacing, fonts } from '../theme';
 import { useTrip } from '../context/TripContext';
+import { formatMoney } from '../utils/money';
 
 export default function TripSummaryScreen({ navigation }) {
   const { activeTrip, tickets, totalEarnings, endTrip, conductor } = useTrip();
@@ -68,7 +69,7 @@ export default function TripSummaryScreen({ navigation }) {
           <Text style={styles.summaryLabel}>Passengers</Text>
         </View>
         <View style={styles.summaryItem}>
-          <Text style={styles.summaryValue}>₱{totalEarnings}</Text>
+          <Text style={styles.summaryValue}>{formatMoney(totalEarnings)}</Text>
           <Text style={styles.summaryLabel}>Total Earnings</Text>
         </View>
       </View>
@@ -79,7 +80,7 @@ export default function TripSummaryScreen({ navigation }) {
           <Text style={styles.ticketRoute}>
             {t.from} → {t.to}
           </Text>
-          <Text style={styles.ticketFare}>₱{t.fare}</Text>
+          <Text style={styles.ticketFare}>{formatMoney(t.fare)}</Text>
         </View>
       ))}
       {tickets.length === 0 && <Text style={styles.empty}>No tickets issued yet.</Text>}
