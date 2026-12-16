@@ -331,20 +331,20 @@ router.get(
                AND last_seen_at IS NOT NULL
                AND last_seen_at > NOW() - make_interval(secs => ${PRESENCE_SECONDS})
           ) AS active_conductors,
-          (SELECT COUNT(*)::int FROM tickets WHERE issued_at::date = CURRENT_DATE) AS tickets_today,
-          (SELECT COALESCE(SUM(fare), 0)::float FROM tickets WHERE issued_at::date = CURRENT_DATE) AS revenue_today,
-          (SELECT COUNT(*)::int FROM trips WHERE started_at::date = CURRENT_DATE) AS trips_today
+          (SELECT COUNT(*)::int FROM tickets WHERE (timezone('Asia/Manila', issued_at))::date = (timezone('Asia/Manila', now()))::date) AS tickets_today,
+          (SELECT COALESCE(SUM(fare), 0)::float FROM tickets WHERE (timezone('Asia/Manila', issued_at))::date = (timezone('Asia/Manila', now()))::date) AS revenue_today,
+          (SELECT COUNT(*)::int FROM trips WHERE (timezone('Asia/Manila', started_at))::date = (timezone('Asia/Manila', now()))::date) AS trips_today
       `),
       query(`
         SELECT id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-               discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id
+               discount_type, baggage_fee, print_count, print_log, issued_at, conductor_name, bus_id
         FROM tickets
         ORDER BY issued_at DESC
         LIMIT 20
       `),
       query(`
         SELECT tk.id, tk.trip_id, tk.route_id, tk.from_stop, tk.to_stop, tk.fare, tk.base_fare,
-               tk.discount_applied, tk.discount_type, tk.baggage_fee, tk.print_count, tk.issued_at, tk.conductor_name, tk.bus_id
+               tk.discount_applied, tk.discount_type, tk.baggage_fee, tk.print_count, tk.print_log, tk.issued_at, tk.conductor_name, tk.bus_id
         FROM tickets tk
         JOIN trips t ON t.id = tk.trip_id
         WHERE t.status IN ('Active', 'Ending')
@@ -372,7 +372,7 @@ router.get(
         FROM trips t
         JOIN routes r ON r.id = t.route_id
         JOIN buses b ON b.id = t.bus_id
-        WHERE t.started_at::date = CURRENT_DATE
+        WHERE (timezone('Asia/Manila', t.started_at))::date = (timezone('Asia/Manila', now()))::date
         ORDER BY t.started_at DESC
       `),
     ]);
@@ -1217,7 +1217,7 @@ router.get(
       FROM trips t
       JOIN routes r ON r.id = t.route_id
       JOIN buses b ON b.id = t.bus_id
-      WHERE t.started_at::date = $1::date
+      WHERE (timezone('Asia/Manila', t.started_at))::date = $1::date
       ORDER BY t.started_at DESC
     `,
       [date],
@@ -1253,7 +1253,7 @@ router.get(
 
     const tickets = await query(
       `SELECT id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-              discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id
+              discount_type, baggage_fee, print_count, print_log, issued_at, conductor_name, bus_id
        FROM tickets
        WHERE trip_id = $1
        ORDER BY issued_at DESC`,
@@ -1565,7 +1565,7 @@ router.get(
 
     const tickets = await query(
       `SELECT id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-              discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id
+              discount_type, baggage_fee, print_count, print_log, issued_at, conductor_name, bus_id
        FROM tickets
        WHERE trip_id = $1
        ORDER BY issued_at DESC`,
@@ -1839,11 +1839,11 @@ router.get(
     let where = '';
     if (date) {
       params.push(date);
-      where = 'WHERE issued_at::date = $1::date';
+      where = "WHERE (timezone('Asia/Manila', issued_at))::date = $1::date";
     }
     const { rows } = await query(
       `SELECT id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-              discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id
+              discount_type, baggage_fee, print_count, print_log, issued_at, conductor_name, bus_id
        FROM tickets
        ${where}
        ORDER BY issued_at DESC
@@ -1854,10 +1854,27 @@ router.get(
   }),
 );
 
+/** Client-recorded time (offline). Rejects invalid, far-future, or very old values. */
+function parseClientTime(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  const ms = d.getTime();
+  if (!Number.isFinite(ms)) return null;
+  const now = Date.now();
+  if (ms > now + 5 * 60 * 1000) return new Date(now).toISOString();
+  if (ms < now - 30 * 24 * 60 * 60 * 1000) return null;
+  return d.toISOString();
+}
+
+function parseClientTimes(values) {
+  if (!Array.isArray(values)) return [];
+  return values.map(parseClientTime).filter(Boolean);
+}
+
 router.post(
   '/tickets',
   asyncHandler(async (req, res) => {
-    const { tripId, from, to, fare, baseFare, discountApplied, discountType, baggageFee, id, printCount } =
+    const { tripId, from, to, fare, baseFare, discountApplied, discountType, baggageFee, id, printCount, printTimes, issuedAt } =
       req.body ?? {};
     if (!tripId || !from || !to || fare == null) {
       return res.status(400).json({ error: 'tripId, from, to, and fare are required' });
@@ -1873,7 +1890,12 @@ router.post(
     const savedDiscountType = applied ? normalizedDiscountType : null;
     const savedBaggageFee = Math.max(0, Number(baggageFee || 0));
     const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
-    const savedPrintCount = Math.min(3, Math.max(0, Number(printCount || 0)));
+    const savedPrintLog = parseClientTimes(printTimes).slice(0, 3);
+    const savedPrintCount = Math.min(
+      3,
+      Math.max(0, Number(printCount || 0), savedPrintLog.length),
+    );
+    const savedIssuedAt = parseClientTime(issuedAt);
 
     const { rows: tripRows } = await query(
       `SELECT t.id, t.route_id, t.bus_id, t.conductor_id, t.conductor_name, t.status
@@ -1925,10 +1947,10 @@ router.post(
 
     const { rows } = await query(
       `INSERT INTO tickets
-         (id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied, discount_type, baggage_fee, conductor_name, bus_id, print_count)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         (id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied, discount_type, baggage_fee, conductor_name, bus_id, print_count, print_log, issued_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::timestamptz[], COALESCE($15::timestamptz, NOW()))
        RETURNING id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-                 discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id`,
+                 discount_type, baggage_fee, print_count, print_log, issued_at, conductor_name, bus_id`,
       [
         ticketId,
         tripId,
@@ -1943,6 +1965,8 @@ router.post(
         trip.conductor_name,
         trip.bus_id,
         savedPrintCount,
+        savedPrintLog,
+        savedIssuedAt,
       ],
     );
 
@@ -1953,13 +1977,35 @@ router.post(
 router.post(
   '/tickets/:id/print',
   asyncHandler(async (req, res) => {
+    // Offline-aware sync: client sends the absolute count and the times it printed.
+    const clientCount = req.body?.printCount;
+    if (clientCount != null) {
+      const count = Math.min(3, Math.max(0, Number(clientCount) || 0));
+      const times = parseClientTimes(req.body?.printTimes).slice(0, 3);
+      const { rows: synced } = await query(
+        `UPDATE tickets
+         SET print_count = LEAST(3, GREATEST(print_count, $2)),
+             print_log = CASE
+               WHEN cardinality($3::timestamptz[]) >= cardinality(print_log) THEN $3::timestamptz[]
+               ELSE print_log
+             END
+         WHERE id = $1
+         RETURNING id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
+                   discount_type, baggage_fee, print_count, print_log, issued_at, conductor_name, bus_id`,
+        [req.params.id, count, times],
+      );
+      if (!synced[0]) return res.status(404).json({ error: 'Ticket not found' });
+      return res.json(mapTicket(synced[0]));
+    }
+
     const { rows } = await query(
       `UPDATE tickets
-       SET print_count = print_count + 1
+       SET print_count = print_count + 1,
+           print_log = array_append(print_log, NOW())
        WHERE id = $1
          AND print_count < 3
        RETURNING id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-                 discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id`,
+                 discount_type, baggage_fee, print_count, print_log, issued_at, conductor_name, bus_id`,
       [req.params.id],
     );
     if (rows[0]) {
@@ -1998,13 +2044,13 @@ router.get(
            COUNT(*)::int AS tickets_sold,
            COALESCE(SUM(fare), 0)::float AS gross_revenue
          FROM tickets
-         WHERE issued_at::date = $1::date`,
+         WHERE (timezone('Asia/Manila', issued_at))::date = $1::date`,
         [date],
       ),
       query(
         `SELECT COUNT(*)::int AS trips
          FROM trips
-         WHERE started_at::date = $1::date
+         WHERE (timezone('Asia/Manila', started_at))::date = $1::date
            AND status IN ('Active', 'Ending', 'Ended', 'Pending')`,
         [date],
       ),
@@ -2026,7 +2072,7 @@ router.get(
         FROM trips t
         JOIN routes r ON r.id = t.route_id
         JOIN buses b ON b.id = t.bus_id
-        WHERE t.started_at::date = $1::date
+        WHERE (timezone('Asia/Manila', t.started_at))::date = $1::date
           AND t.status IN ('Active', 'Ending', 'Ended', 'Pending')
         ORDER BY t.started_at DESC
       `,
@@ -2061,7 +2107,7 @@ router.get(
           COALESCE(SUM(tk.fare), 0)::float AS revenue
         FROM trips t
         LEFT JOIN tickets tk ON tk.trip_id = t.id
-        WHERE t.started_at::date = $1::date
+        WHERE (timezone('Asia/Manila', t.started_at))::date = $1::date
           AND t.status IN ('Active', 'Ending', 'Ended', 'Pending')
         GROUP BY t.conductor_id, t.conductor_name
         ORDER BY revenue DESC, conductor ASC
@@ -2089,9 +2135,9 @@ router.get(
 
     const { rows: tickets } = await query(
       `SELECT id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
-              discount_type, baggage_fee, print_count, issued_at, conductor_name, bus_id
+              discount_type, baggage_fee, print_count, print_log, issued_at, conductor_name, bus_id
        FROM tickets
-       WHERE issued_at::date = $1::date
+       WHERE (timezone('Asia/Manila', issued_at))::date = $1::date
        ORDER BY issued_at`,
       [date],
     );
@@ -2126,7 +2172,7 @@ router.get(
     const { rows } = await query(
       `SELECT id, reporter_id, reporter_name, trip_id, trip_label, category, description, created_at
        FROM issue_reports
-       WHERE created_at::date = $1::date
+       WHERE (timezone('Asia/Manila', created_at))::date = $1::date
        ORDER BY created_at DESC
        LIMIT 100`,
       [date],

@@ -11,7 +11,6 @@ import {
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { colors, spacing, fonts } from '../theme';
-import { api } from '../api';
 import { useTrip } from '../context/TripContext';
 import { formatPeso } from '../utils/money';
 import PrinterPickerModal from '../components/PrinterPickerModal';
@@ -31,9 +30,12 @@ function friendlyPrintMessage() {
 
 export default function ReceiptScreen({ route, navigation }) {
   const { ticket } = route.params;
-  const { rememberPendingReceipt, clearRememberedReceipt, recordTicketPrint, isOffline } = useTrip();
+  const { rememberPendingReceipt, clearRememberedReceipt, recordTicketPrint } = useTrip();
   const [printing, setPrinting] = useState(false);
   const [printCount, setPrintCount] = useState(Number(ticket?.printCount || 0));
+  const [printTimes, setPrintTimes] = useState(
+    Array.isArray(ticket?.printTimes) ? ticket.printTimes : [],
+  );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [printers, setPrinters] = useState([]);
   const [loadingPrinters, setLoadingPrinters] = useState(false);
@@ -119,17 +121,12 @@ export default function ReceiptScreen({ route, navigation }) {
     try {
       await printTicket(ticket, printer);
       await savePrinter(printer);
-      let nextCount = Math.min(printCount + 1, MAX_PRINTS);
-      if (!isOffline && !ticket.pendingSync) {
-        try {
-          const updated = await api.tickets.recordPrint(ticket.id);
-          nextCount = Math.min(Number(updated.printCount || nextCount), MAX_PRINTS);
-        } catch {
-          // Keep local increment; sync later if needed.
-        }
-      }
+      // Save count + time on the phone first; syncing to the server happens when online.
+      const nextCount = Math.min(printCount + 1, MAX_PRINTS);
+      const nextTimes = [...printTimes, new Date().toISOString()].slice(0, MAX_PRINTS);
       setPrintCount(nextCount);
-      await recordTicketPrint(ticket.id, nextCount);
+      setPrintTimes(nextTimes);
+      await recordTicketPrint(ticket.id, nextCount, nextTimes);
       Alert.alert('Ticket Sent', 'Receipt successfully printed.');
     } catch {
       Alert.alert('Print Error', friendlyPrintMessage(), [

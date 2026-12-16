@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 const QUEUE_KEY = 'talabyahe_offline_ticket_queue';
 const FARE_CACHE_PREFIX = 'talabyahe_fare_cache:';
 const TICKET_SEQ_PREFIX = 'talabyahe_next_ticket_seq:';
+const PRINT_QUEUE_KEY = 'talabyahe_offline_print_queue';
 const PENDING_RECEIPT_KEY = 'talabyahe_pending_receipt';
 
 export function isLocalTicketId(id) {
@@ -97,17 +98,59 @@ export async function enqueueTicket(payload) {
   return queue;
 }
 
-export async function updateQueuedPrintCount(ticketId, printCount) {
+/**
+ * Saves the print count and the exact times printed on a queued (unsynced) ticket.
+ * Returns true if the ticket was found in the queue.
+ */
+export async function updateQueuedPrintCount(ticketId, printCount, printTimes) {
   const queue = await loadTicketQueue();
   let changed = false;
   const next = queue.map((item) => {
     const id = item.id || item.localId;
     if (id !== ticketId) return item;
     changed = true;
-    return { ...item, printCount: Number(printCount) || 0 };
+    return {
+      ...item,
+      printCount: Number(printCount) || 0,
+      printTimes: Array.isArray(printTimes) ? printTimes : item.printTimes || [],
+    };
   });
   if (changed) await saveTicketQueue(next);
-  return next;
+  return changed;
+}
+
+/** Print events for tickets already on the server that could not be sent yet. */
+export async function loadPrintQueue() {
+  try {
+    const raw = await AsyncStorage.getItem(PRINT_QUEUE_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function enqueuePrintSync({ ticketId, printCount, printTimes }) {
+  const queue = (await loadPrintQueue()).filter((e) => e.ticketId !== ticketId);
+  queue.push({
+    ticketId,
+    printCount: Number(printCount) || 0,
+    printTimes: Array.isArray(printTimes) ? printTimes : [],
+  });
+  await AsyncStorage.setItem(PRINT_QUEUE_KEY, JSON.stringify(queue));
+}
+
+/** Removes an entry only if no newer print was recorded for it in the meantime. */
+export async function removePrintSync(ticketId, sentCount) {
+  const queue = await loadPrintQueue();
+  const next = queue.filter(
+    (e) => !(e.ticketId === ticketId && Number(e.printCount || 0) <= Number(sentCount || 0)),
+  );
+  await AsyncStorage.setItem(PRINT_QUEUE_KEY, JSON.stringify(next));
+}
+
+export async function clearPrintQueue() {
+  await AsyncStorage.removeItem(PRINT_QUEUE_KEY);
 }
 
 export async function removeQueuedTicket(ticketId) {

@@ -30,6 +30,10 @@ app.use((err, _req, res, _next) => {
 
 async function start() {
   await pool.query('SELECT 1');
+  // Lightweight auto-migration so deploys don't need a manual db:setup.
+  await pool.query(
+    `ALTER TABLE tickets ADD COLUMN IF NOT EXISTS print_log TIMESTAMPTZ[] NOT NULL DEFAULT '{}'`,
+  );
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`TalaByahe API listening on http://127.0.0.1:${PORT}`);
   });

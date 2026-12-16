@@ -7,8 +7,11 @@ import {
   allocateTicketId,
   clearPendingReceipt,
   clearTicketQueue,
+  enqueuePrintSync,
   enqueueTicket,
   formatLocalTime,
+  loadPrintQueue,
+  removePrintSync,
   isLocalTicketId,
   isPendingOfflineTicket,
   loadFareCache,
@@ -66,6 +69,8 @@ function normalizeTickets(list) {
       discountType: ticket.discountType || null,
       baggageFee,
       printCount: Number(ticket.printCount || 0),
+      printTimes: Array.isArray(ticket.printTimes) ? ticket.printTimes : [],
+      issuedAt: ticket.issuedAt,
       time: ticket.time,
       conductor: ticket.conductor,
       tripId: ticket.tripId,
@@ -94,12 +99,30 @@ function mapCreatedTicket(created, extras = {}) {
     discountType: applied ? extras.discountType || created.discountType || null : null,
     baggageFee: baggage,
     printCount: Number(created.printCount || extras.printCount || 0),
+    printTimes: Array.isArray(created.printTimes) ? created.printTimes : extras.printTimes || [],
+    issuedAt: created.issuedAt,
     time: created.time,
     conductor: created.conductor,
     tripId: created.tripId,
     routeId: created.routeId,
     pendingSync: false,
   };
+}
+
+/** Sends print counts/times recorded offline for tickets that already exist on the server. */
+async function flushPrintQueue() {
+  const queue = await loadPrintQueue();
+  for (const entry of queue) {
+    try {
+      await api.tickets.recordPrint(entry.ticketId, {
+        printCount: entry.printCount,
+        printTimes: entry.printTimes,
+      });
+      await removePrintSync(entry.ticketId, entry.printCount);
+    } catch {
+      // Keep for the next attempt (offline, or ticket not synced yet).
+    }
+  }
 }
 
 export function TripProvider({ children }) {
@@ -229,12 +252,15 @@ export function TripProvider({ children }) {
       const queue = await loadTicketQueue();
       if (!queue.length) {
         setPendingSyncCount(0);
+        await flushPrintQueue();
         return { flushed: 0, remaining: 0 };
       }
-      const remaining = [];
+      const doneIds = new Set();
+      const syncedCounts = new Map();
       for (const item of queue) {
+        const clientId = item.id || item.localId;
         try {
-          const clientId = item.id || item.localId;
+          const sentCount = Math.max(0, Number(item.printCount || 0));
           const payload = {
             tripId: item.tripId,
             from: item.from,
@@ -244,7 +270,10 @@ export function TripProvider({ children }) {
             discountApplied: !!item.discountApplied,
             discountType: item.discountApplied ? item.discountType || null : null,
             baggageFee: roundMoney(item.baggageFee || 0),
-            printCount: Math.max(0, Number(item.printCount || 0)),
+            printCount: sentCount,
+            printTimes: Array.isArray(item.printTimes) ? item.printTimes : [],
+            // Time recorded on the phone when the ticket was issued (accurate even if offline).
+            issuedAt: item.issuedAt || undefined,
           };
           if (clientId && !isLocalTicketId(clientId)) {
             payload.id = clientId;
@@ -255,37 +284,73 @@ export function TripProvider({ children }) {
             discountType: item.discountType,
             baggageFee: item.baggageFee,
             printCount: item.printCount || created.printCount || 0,
+            printTimes: item.printTimes,
           });
           await noteTicketIdUsed(mapped.id);
+
+          // A print may have happened while this ticket was being synced.
+          const latest = (await loadTicketQueue()).find((q) => (q.id || q.localId) === clientId);
+          let finalCount = mapped.printCount;
+          let finalTimes = mapped.printTimes;
+          if (latest && Number(latest.printCount || 0) > sentCount) {
+            finalCount = Number(latest.printCount);
+            finalTimes = Array.isArray(latest.printTimes) ? latest.printTimes : finalTimes;
+            await enqueuePrintSync({
+              ticketId: mapped.id,
+              printCount: finalCount,
+              printTimes: finalTimes,
+            });
+          }
+
           setTickets((prev) => {
             const withoutLocal = prev.filter(
               (t) => t.id !== item.localId && t.id !== item.id && t.id !== mapped.id,
             );
-            return [{ ...mapped, pendingSync: false }, ...withoutLocal];
+            return [
+              { ...mapped, printCount: finalCount, printTimes: finalTimes, pendingSync: false },
+              ...withoutLocal,
+            ];
           });
+          doneIds.add(clientId);
+          syncedCounts.set(clientId, finalCount);
           flushed += 1;
         } catch (err) {
-          const clientId = item.id || item.localId;
           // Already created on a previous sync attempt — drop from queue.
           if (err?.status === 409 && clientId && !isLocalTicketId(clientId)) {
             setTickets((prev) =>
               prev.map((t) => (t.id === clientId ? { ...t, pendingSync: false } : t)),
             );
+            const latest = (await loadTicketQueue()).find((q) => (q.id || q.localId) === clientId);
+            if (latest && Number(latest.printCount || 0) > 0) {
+              await enqueuePrintSync({
+                ticketId: clientId,
+                printCount: latest.printCount,
+                printTimes: latest.printTimes,
+              });
+            }
+            doneIds.add(clientId);
             flushed += 1;
-          } else {
-            remaining.push(item);
           }
         }
       }
-      await saveTicketQueue(remaining);
-      setPendingSyncCount(remaining.length);
-      return { flushed, remaining: remaining.length };
+      // Re-read so tickets/prints recorded while syncing are not lost.
+      const fresh = await loadTicketQueue();
+      for (const q of fresh) {
+        const qid = q.id || q.localId;
+        if (syncedCounts.has(qid) && Number(q.printCount || 0) > syncedCounts.get(qid)) {
+          await enqueuePrintSync({ ticketId: qid, printCount: q.printCount, printTimes: q.printTimes });
+        }
+      }
+      const next = fresh.filter((q) => !doneIds.has(q.id || q.localId));
+      await saveTicketQueue(next);
+      setPendingSyncCount(next.length);
+      await flushPrintQueue();
+      return { flushed, remaining: next.length };
     } finally {
       flushingRef.current = false;
       setSyncingQueue(false);
     }
   }, []);
-
   const probeConnectivity = useCallback(async () => {
     try {
       const state = await NetInfo.fetch();
@@ -654,8 +719,11 @@ export function TripProvider({ children }) {
         ...tickets.map((t) => t.id),
         ...(await loadTicketQueue()).map((q) => q.id || q.localId),
       ]);
+      const issuedAt = new Date().toISOString();
       const ticket = {
         id: ticketId,
+        issuedAt,
+        printTimes: [],
         from,
         to,
         fare: total,
@@ -674,6 +742,8 @@ export function TripProvider({ children }) {
       await enqueueTicket({
         id: ticketId,
         localId: ticketId,
+        issuedAt,
+        printTimes: [],
         tripId: activeTrip.id,
         from,
         to,
@@ -735,12 +805,24 @@ export function TripProvider({ children }) {
     setPendingReceipt(null);
   }, []);
 
-  const recordTicketPrint = useCallback(async (ticketId, nextCount) => {
+  /**
+   * Saves the print count + exact print times on the phone first.
+   * - Ticket still waiting to sync: stored on its queue entry, sent with the ticket.
+   * - Ticket already on the server: sent now, or queued and sent when internet returns.
+   */
+  const recordTicketPrint = useCallback(async (ticketId, nextCount, printTimes = []) => {
     const count = Math.max(0, Number(nextCount) || 0);
+    const times = Array.isArray(printTimes) ? printTimes : [];
     setTickets((prev) =>
-      prev.map((t) => (t.id === ticketId ? { ...t, printCount: count } : t)),
+      prev.map((t) =>
+        t.id === ticketId ? { ...t, printCount: count, printTimes: times } : t,
+      ),
     );
-    await updateQueuedPrintCount(ticketId, count);
+    const inQueue = await updateQueuedPrintCount(ticketId, count, times);
+    if (!inQueue && count > 0) {
+      await enqueuePrintSync({ ticketId, printCount: count, printTimes: times });
+      flushPrintQueue().catch(() => {});
+    }
     if (count > 0) {
       await clearPendingReceipt();
       setPendingReceipt(null);

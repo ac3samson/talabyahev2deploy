@@ -123,8 +123,11 @@ export const api = {
   },
   tickets: {
     create: (body) => request('/api/tickets', { method: 'POST', body: JSON.stringify(body) }),
-    recordPrint: (id) =>
-      request(`/api/tickets/${encodeURIComponent(id)}/print`, { method: 'POST', body: '{}' }),
+    recordPrint: (id, body = {}) =>
+      request(`/api/tickets/${encodeURIComponent(id)}/print`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
   },
   issueReports: {
     create: (body) =>

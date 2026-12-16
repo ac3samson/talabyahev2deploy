@@ -63,6 +63,7 @@ export function mapTicket(row) {
     discountType: row.discount_type || null,
     baggageFee: Number(row.baggage_fee || 0),
     printCount: Number(row.print_count || 0),
+    printTimes: (row.print_log || []).map((d) => new Date(d).toISOString()),
     time: new Date(row.issued_at).toLocaleTimeString('en-PH', {
       hour: '2-digit',
       minute: '2-digit',
