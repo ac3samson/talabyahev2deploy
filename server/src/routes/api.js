@@ -333,7 +333,7 @@ router.get(
           ) AS active_conductors,
           (SELECT COUNT(*)::int FROM tickets WHERE (timezone('Asia/Manila', issued_at))::date = (timezone('Asia/Manila', now()))::date) AS tickets_today,
           (SELECT COALESCE(SUM(fare), 0)::float FROM tickets WHERE (timezone('Asia/Manila', issued_at))::date = (timezone('Asia/Manila', now()))::date) AS revenue_today,
-          (SELECT COUNT(*)::int FROM trips WHERE (timezone('Asia/Manila', started_at))::date = (timezone('Asia/Manila', now()))::date) AS trips_today
+          (SELECT COUNT(*)::int FROM trips WHERE (timezone('Asia/Manila', started_at))::date = (timezone('Asia/Manila', now()))::date AND status <> 'Rejected') AS trips_today
       `),
       query(`
         SELECT id, trip_id, route_id, from_stop, to_stop, fare, base_fare, discount_applied,
@@ -373,6 +373,7 @@ router.get(
         JOIN routes r ON r.id = t.route_id
         JOIN buses b ON b.id = t.bus_id
         WHERE (timezone('Asia/Manila', t.started_at))::date = (timezone('Asia/Manila', now()))::date
+          AND t.status <> 'Rejected'
         ORDER BY t.started_at DESC
       `),
     ]);
