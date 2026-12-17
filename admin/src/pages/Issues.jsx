@@ -93,6 +93,7 @@ export default function Issues() {
               <thead>
                 <tr>
                   <th>Reference</th>
+                  <th>Submitted</th>
                   <th>Reported by</th>
                   <th>Trip from</th>
                   <th>Category</th>
@@ -103,6 +104,7 @@ export default function Issues() {
                 {issueReports.map((item) => (
                   <tr key={item.id}>
                     <td>{item.id}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>{item.time}</td>
                     <td>{item.reportedBy}</td>
                     <td>{item.tripFrom}</td>
                     <td>
