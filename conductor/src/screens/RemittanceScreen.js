@@ -124,19 +124,8 @@ export default function RemittanceScreen({ navigation }) {
               await refreshDayLock(conductor.id);
               setAlreadyLocked(true);
               setRemittance(result?.remittance || null);
-              Alert.alert(
-                'Remittance complete',
-                'Day locked for this conductor.',
-                [
-                  {
-                    text: 'OK',
-                    onPress: async () => {
-                      await leaveCashierMode();
-                      navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
-                    },
-                  },
-                ],
-              );
+              // Stay on this screen; the cashier leaves with "Leave Remittance Mode".
+              Alert.alert('Remittance complete', 'Day locked for this conductor.');
             } catch (err) {
               Alert.alert('Could not remit', err.message || 'Try again');
             } finally {
