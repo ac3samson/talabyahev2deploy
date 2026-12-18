@@ -582,7 +582,7 @@ export default function Fares() {
                 </select>
               )}
               <button type="button" className="btn-primary" onClick={openAddForm}>
-                {showForm ? 'Cancel' : '+ Add Fare'}
+                {showForm ? 'Cancel' : 'Edit Fare'}
               </button>
             </div>
           </div>
