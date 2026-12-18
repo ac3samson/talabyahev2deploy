@@ -1921,10 +1921,15 @@ router.post(
     const requestedId = String(id || '').trim().toUpperCase();
     const empMatch = String(trip.conductor_id || '').match(/(\d+)\s*$/);
     const empNum = empMatch ? Number(empMatch[1]) : null;
+    const manilaDay = new Date()
+      .toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
+      .replace(/-/g, '');
+    const isDatedTicketId = (value) => /^TKT-\d+-\d{8}-\d+$/.test(value);
+    const isLegacyTicketId = (value) => /^TKT-\d+-\d+$/.test(value) && !isDatedTicketId(value);
     if (requestedId) {
-      // Conductor-scoped offline ids: TKT-{empNum}-{seq} e.g. TKT-1-0001
-      if (!/^TKT-\d+-\d+$/.test(requestedId)) {
-        return res.status(400).json({ error: 'id must look like TKT-1-0001' });
+      // Current: TKT-{emp}-{YYYYMMDD}-{seq}  Legacy offline queue: TKT-{emp}-{seq}
+      if (!isDatedTicketId(requestedId) && !isLegacyTicketId(requestedId)) {
+        return res.status(400).json({ error: 'id must look like TKT-1-20261218-0001' });
       }
       const existing = await query(`SELECT id FROM tickets WHERE id = $1`, [requestedId]);
       if (existing.rows[0]) {
@@ -1935,10 +1940,11 @@ router.post(
       if (!empNum || !Number.isFinite(empNum) || empNum <= 0) {
         return res.status(400).json({ error: 'Conductor id is required to allocate a ticket number' });
       }
-      const prefix = `TKT-${empNum}-`;
+      // Daily reset: only count today's Manila-dated ids for this conductor.
+      const prefix = `TKT-${empNum}-${manilaDay}-`;
       const { rows: existingIds } = await query(`SELECT id FROM tickets WHERE id LIKE $1`, [`${prefix}%`]);
       let maxSeq = 0;
-      const seqRe = new RegExp(`^TKT-${empNum}-(\\d+)$`, 'i');
+      const seqRe = new RegExp(`^TKT-${empNum}-${manilaDay}-(\\d+)$`, 'i');
       for (const row of existingIds) {
         const m = String(row.id || '').match(seqRe);
         if (m) maxSeq = Math.max(maxSeq, Number(m[1]));

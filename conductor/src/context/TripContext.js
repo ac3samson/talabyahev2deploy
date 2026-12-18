@@ -18,6 +18,7 @@ import {
   loadPendingReceipt,
   loadTicketQueue,
   lookupCachedFare,
+  manilaDateStamp,
   noteTicketIdUsed,
   saveFareCache,
   savePendingReceipt,
@@ -573,6 +574,36 @@ export function TripProvider({ children }) {
       JSON.stringify({ conductor, activeTrip, tickets }),
     );
   }, [activeTrip, tickets, conductor, sessionReady]);
+
+  // Day lock is per Manila business date — clear UI automatically after midnight.
+  useEffect(() => {
+    if (!sessionReady || !conductor?.id) return undefined;
+    const businessDateRef = { current: manilaDateStamp() };
+
+    const onDateRollover = async () => {
+      const today = manilaDateStamp();
+      if (today === businessDateRef.current) return;
+      businessDateRef.current = today;
+      setDayLocked(false);
+      setDayRemittance(null);
+      await refreshDayLock(conductor.id);
+    };
+
+    const intervalId = setInterval(() => {
+      onDateRollover().catch(() => {});
+    }, 30000);
+
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') onDateRollover().catch(() => {});
+    });
+
+    onDateRollover().catch(() => {});
+
+    return () => {
+      clearInterval(intervalId);
+      sub.remove();
+    };
+  }, [sessionReady, conductor?.id, refreshDayLock]);
 
   useEffect(() => {
     const employeeId = conductor?.id;

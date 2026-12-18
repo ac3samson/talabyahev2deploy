@@ -23,22 +23,39 @@ export function empNumberFromId(employeeId) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-/** TKT-1-0001 → { empNum: 1, seq: 1 } */
-export function parseConductorTicketId(id) {
-  const match = String(id || '').match(/^TKT-(\d+)-(\d+)$/i);
-  if (!match) return null;
-  return { empNum: Number(match[1]), seq: Number(match[2]) };
+/** Manila calendar day as YYYYMMDD, e.g. 20261218 */
+export function manilaDateStamp(value = new Date()) {
+  return new Date(value)
+    .toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
+    .replace(/-/g, '');
 }
 
-function ticketSeqKey(empNum) {
-  return `${TICKET_SEQ_PREFIX}${empNum}`;
+/**
+ * TKT-1-20261218-0001 → { empNum, date, seq }
+ * Legacy TKT-1-0001 → { empNum, date: null, seq }
+ */
+export function parseConductorTicketId(id) {
+  const raw = String(id || '');
+  const dated = raw.match(/^TKT-(\d+)-(\d{8})-(\d+)$/i);
+  if (dated) {
+    return { empNum: Number(dated[1]), date: dated[2], seq: Number(dated[3]) };
+  }
+  const legacy = raw.match(/^TKT-(\d+)-(\d+)$/i);
+  if (legacy) {
+    return { empNum: Number(legacy[1]), date: null, seq: Number(legacy[2]) };
+  }
+  return null;
+}
+
+function ticketSeqKey(empNum, dateStamp) {
+  return `${TICKET_SEQ_PREFIX}${empNum}:${dateStamp}`;
 }
 
 export async function noteTicketIdUsed(id) {
   const parsed = parseConductorTicketId(id);
-  if (!parsed) return;
+  if (!parsed?.date) return;
   try {
-    const key = ticketSeqKey(parsed.empNum);
+    const key = ticketSeqKey(parsed.empNum, parsed.date);
     const raw = await AsyncStorage.getItem(key);
     const current = Number(raw) || 1;
     if (parsed.seq >= current) {
@@ -50,15 +67,16 @@ export async function noteTicketIdUsed(id) {
 }
 
 /**
- * Allocate TKT-{empNum}-{seq} for this conductor.
- * Sequences are per EMP so offline conductors never collide.
+ * Allocate TKT-{empNum}-{YYYYMMDD}-{seq} for this conductor.
+ * Sequence resets to 0001 each Manila calendar day.
  */
 export async function allocateTicketId(employeeId, knownIds = []) {
   const empNum = empNumberFromId(employeeId);
   if (empNum == null) {
     throw new Error('Missing conductor employee id for ticket number');
   }
-  const key = ticketSeqKey(empNum);
+  const dateStamp = manilaDateStamp();
+  const key = ticketSeqKey(empNum, dateStamp);
   let seq = 1;
   try {
     const raw = await AsyncStorage.getItem(key);
@@ -68,11 +86,16 @@ export async function allocateTicketId(employeeId, knownIds = []) {
   }
   for (const id of knownIds) {
     const parsed = parseConductorTicketId(id);
-    if (parsed && parsed.empNum === empNum && parsed.seq >= seq) {
+    if (
+      parsed &&
+      parsed.empNum === empNum &&
+      parsed.date === dateStamp &&
+      parsed.seq >= seq
+    ) {
       seq = parsed.seq + 1;
     }
   }
-  const ticketId = `TKT-${empNum}-${String(seq).padStart(4, '0')}`;
+  const ticketId = `TKT-${empNum}-${dateStamp}-${String(seq).padStart(4, '0')}`;
   await AsyncStorage.setItem(key, String(seq + 1));
   return ticketId;
 }
