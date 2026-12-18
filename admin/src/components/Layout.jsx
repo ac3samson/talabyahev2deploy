@@ -36,10 +36,29 @@ function formatPhClock(now = new Date()) {
 
 export default function Layout({ onLogout, children }) {
   const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [pendingTrip, setPendingTrip] = useState(null);
   const [decisionBusy, setDecisionBusy] = useState(false);
   const [decisionError, setDecisionError] = useState('');
   const [phClock, setPhClock] = useState(() => formatPhClock());
+
+  useEffect(() => {
+    if (!mobileNavOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileNavOpen]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return undefined;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [mobileNavOpen]);
 
   useEffect(() => {
     const tick = () => setPhClock(formatPhClock());
@@ -106,7 +125,31 @@ export default function Layout({ onLogout, children }) {
   };
 
   return (
-    <div className="layout">
+    <div className={`layout${mobileNavOpen ? ' mobile-nav-open' : ''}`}>
+      <header className="mobile-topbar">
+        <button
+          type="button"
+          className="mobile-menu-btn"
+          aria-label={mobileNavOpen ? 'Close menu' : 'Open menu'}
+          aria-expanded={mobileNavOpen}
+          onClick={() => setMobileNavOpen((open) => !open)}
+        >
+          <i className={`fa-solid ${mobileNavOpen ? 'fa-xmark' : 'fa-bars'}`} aria-hidden="true" />
+        </button>
+        <div className="mobile-topbar-brand">
+          <img src="/portal-logo.png" alt="" className="mobile-topbar-logo" />
+          <span>TalaByahe</span>
+        </div>
+      </header>
+
+      <button
+        type="button"
+        className="sidebar-backdrop"
+        aria-label="Close menu"
+        tabIndex={mobileNavOpen ? 0 : -1}
+        onClick={() => setMobileNavOpen(false)}
+      />
+
       <aside className="sidebar">
         <div className="brand">
           <img src="/portal-logo.png" alt="" className="brand-logo" />
@@ -117,7 +160,13 @@ export default function Layout({ onLogout, children }) {
         </div>
         <nav>
           {links.map((link) => (
-            <NavLink key={link.to} to={link.to} end={link.to === '/'} className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}>
+            <NavLink
+              key={link.to}
+              to={link.to}
+              end={link.to === '/'}
+              className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
+              onClick={() => setMobileNavOpen(false)}
+            >
               <i className={`fa-solid ${link.icon} nav-icon`} aria-hidden="true" />
               {link.label}
             </NavLink>
@@ -129,7 +178,14 @@ export default function Layout({ onLogout, children }) {
           <div className="ph-clock-date">{phClock.date}</div>
         </div>
         <div className="sidebar-footer">
-          <button type="button" onClick={() => setConfirmSignOut(true)} className="btn-outline">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileNavOpen(false);
+              setConfirmSignOut(true);
+            }}
+            className="btn-outline"
+          >
             <i className="fa-solid fa-right-from-bracket" aria-hidden="true" />
             Sign out
           </button>
