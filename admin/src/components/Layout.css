@@ -1044,21 +1044,32 @@ nav {
 }
 
 .fare-rate-grid {
-  grid-template-columns: minmax(9rem, 0.9fr) minmax(18rem, 2fr) minmax(12rem, 1.1fr) minmax(9rem, 0.9fr);
+  display: flex;
+  flex-wrap: wrap;
   align-items: end;
-  column-gap: 0.75rem;
+  gap: 0.75rem 1rem;
+}
+
+.fare-rate-grid > .form-group {
+  margin: 0;
+}
+
+.fare-rate-grid > .form-group:first-child {
+  flex: 1 1 12rem;
+  min-width: 11rem;
+  max-width: 18rem;
 }
 
 .fare-rate-first-combo {
-  min-width: 0;
+  flex: 0 0 auto;
 }
 
 .fare-rate-inline {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 0.5rem;
-  width: 100%;
+  gap: 0.45rem;
+  width: max-content;
   min-height: 2.6rem;
 }
 
@@ -1070,25 +1081,39 @@ nav {
 }
 
 .fare-rate-inline input {
-  width: 4.75rem;
-  min-width: 4rem;
-  flex: 1 1 4.75rem;
-  max-width: 7rem;
+  width: 5.5rem;
+  min-width: 5.5rem;
+  max-width: 5.5rem;
+  flex: 0 0 5.5rem;
+}
+
+.fare-rate-succeeding {
+  flex: 0 1 15rem;
+  min-width: 13rem;
 }
 
 .fare-rate-succeeding label {
   white-space: nowrap;
 }
 
-@media (max-width: 1100px) {
-  .fare-rate-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.fare-rate-grid > .form-group:last-child {
+  flex: 1 1 10rem;
+  min-width: 9rem;
+  max-width: 14rem;
 }
 
 @media (max-width: 768px) {
-  .fare-rate-grid {
-    grid-template-columns: 1fr;
+  .fare-rate-grid > .form-group:first-child,
+  .fare-rate-first-combo,
+  .fare-rate-succeeding,
+  .fare-rate-grid > .form-group:last-child {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  .fare-rate-inline {
+    width: 100%;
+    flex-wrap: wrap;
   }
 
   .fare-rate-succeeding label {
