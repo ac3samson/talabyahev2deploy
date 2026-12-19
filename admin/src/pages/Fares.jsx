@@ -596,27 +596,31 @@ export default function Fares() {
                     ))}
                   </select>
                 </div>
-                <div className="form-group fare-rate-short">
-                  <label>First kilometers</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.1"
-                    value={rateForm.firstKm}
-                    onChange={(e) => setRateForm({ ...rateForm, firstKm: e.target.value })}
-                    required
-                  />
-                </div>
-                <div className="form-group fare-rate-short">
-                  <label>Fare for first kilometers (₱)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={rateForm.firstFare}
-                    onChange={(e) => setRateForm({ ...rateForm, firstFare: e.target.value })}
-                    required
-                  />
+                <div className="form-group fare-rate-first-combo">
+                  <label className="fare-rate-combo-label">Base fare</label>
+                  <div className="fare-rate-inline">
+                    <span>First</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      value={rateForm.firstKm}
+                      onChange={(e) => setRateForm({ ...rateForm, firstKm: e.target.value })}
+                      aria-label="First kilometers"
+                      required
+                    />
+                    <span>kilometers</span>
+                    <span>₱</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={rateForm.firstFare}
+                      onChange={(e) => setRateForm({ ...rateForm, firstFare: e.target.value })}
+                      aria-label="Fare for first kilometers"
+                      required
+                    />
+                  </div>
                 </div>
                 <div className="form-group fare-rate-succeeding">
                   <label>Additional fare per succeeding km (₱)</label>
