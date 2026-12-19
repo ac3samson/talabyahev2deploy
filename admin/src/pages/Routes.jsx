@@ -72,14 +72,10 @@ function StopListEditor({ stops, distanceKm, onChange, disabled = false }) {
     <div className="stop-list-editor">
       <div className="stop-list-header">
         <label>Stops</label>
-        <button type="button" className="btn-ghost" onClick={addStop} disabled={disabled}>
+        <button type="button" className="btn-primary" onClick={addStop} disabled={disabled}>
           + Add stop
         </button>
       </div>
-      <p className="stop-list-hint">
-        Enter each stop’s kilometer mark. Names are optional. Kilometers cannot exceed the total
-        distance{distanceKm !== '' && distanceKm != null ? ` (${distanceKm} km)` : ''}.
-      </p>
       <div className="stop-list">
         {stops.map((stop, index) => (
           <div key={`stop-${index}`} className="stop-list-row">
@@ -93,7 +89,6 @@ function StopListEditor({ stops, distanceKm, onChange, disabled = false }) {
                 onChange={(e) => updateStop(index, { km: e.target.value })}
                 required
                 disabled={disabled}
-                placeholder="0"
               />
             </div>
             <div className="form-group">
@@ -102,7 +97,6 @@ function StopListEditor({ stops, distanceKm, onChange, disabled = false }) {
                 value={stop.name}
                 onChange={(e) => updateStop(index, { name: e.target.value })}
                 disabled={disabled}
-                placeholder="e.g. Cubao"
               />
             </div>
             <button
@@ -458,7 +452,7 @@ export default function RoutesPage() {
 
       {editingRoute && editView === 'details' && (
         <Modal title="Edit Route" onClose={closeEdit}>
-          <form className="modal-form" onSubmit={openSaveConfirm}>
+          <form className="modal-form route-edit-form" onSubmit={openSaveConfirm}>
             <div className="form-group">
               <label>Route Code</label>
               <input

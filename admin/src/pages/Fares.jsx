@@ -201,11 +201,6 @@ export default function Fares() {
     [routes, selectedRouteId],
   );
   const rowStops = useMemo(() => [...matrixStops].reverse(), [matrixStops]);
-  const selectedRoute = useMemo(
-    () => routes.find((route) => route.id === selectedRouteId) || null,
-    [routes, selectedRouteId],
-  );
-
   const fareLookup = useMemo(() => {
     const map = new Map();
     for (const fare of fares) {
@@ -553,17 +548,6 @@ export default function Fares() {
           <div className="fare-matrix-toolbar">
             <div>
               <h3>Regular Fare</h3>
-              {selectedRoute?.fareSettings ? (
-                <p className="fare-matrix-subtitle">
-                  First {selectedRoute.fareSettings.firstKm} km = ₱
-                  {Number(selectedRoute.fareSettings.firstFare).toFixed(2)} · Succeeding km = +₱
-                  {Number(selectedRoute.fareSettings.succeedingPerKm).toFixed(2)} / km
-                </p>
-              ) : (
-                <p className="fare-matrix-subtitle">
-                  Set the per-route fare rule with Edit Fare to auto-fill this matrix.
-                </p>
-              )}
             </div>
             <div className="fare-matrix-toolbar-actions">
               {routes.length > 1 && (
@@ -592,9 +576,10 @@ export default function Fares() {
           {showForm && (
             <form
               onSubmit={saveFareRates}
+              className="fare-rate-form"
               style={{ marginBottom: '1.5rem', padding: '1rem', background: 'var(--gray-50)', borderRadius: '10px' }}
             >
-              <div className="form-grid">
+              <div className="form-grid fare-rate-grid">
                 <div className="form-group">
                   <label>Route</label>
                   <select
@@ -611,7 +596,7 @@ export default function Fares() {
                     ))}
                   </select>
                 </div>
-                <div className="form-group">
+                <div className="form-group fare-rate-short">
                   <label>First kilometers</label>
                   <input
                     type="number"
@@ -622,7 +607,7 @@ export default function Fares() {
                     required
                   />
                 </div>
-                <div className="form-group">
+                <div className="form-group fare-rate-short">
                   <label>Fare for first kilometers (₱)</label>
                   <input
                     type="number"
@@ -633,7 +618,7 @@ export default function Fares() {
                     required
                   />
                 </div>
-                <div className="form-group">
+                <div className="form-group fare-rate-succeeding">
                   <label>Additional fare per succeeding km (₱)</label>
                   <input
                     type="number"
@@ -668,10 +653,6 @@ export default function Fares() {
                   </div>
                 </div>
               </div>
-              <p className="fare-matrix-subtitle" style={{ marginTop: '0.75rem' }}>
-                Saving recomputes all formula fares for this route. Cells you edited manually stay as
-                overrides.
-              </p>
               {formError && <p className="login-error" style={{ marginTop: '0.75rem' }}>{formError}</p>}
               <button type="submit" className="btn-secondary" style={{ marginTop: '1rem' }} disabled={saving}>
                 {saving ? 'Saving…' : 'Save & Compute Fares'}
