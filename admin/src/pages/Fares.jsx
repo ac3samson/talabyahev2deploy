@@ -610,6 +610,7 @@ export default function Fares() {
                       required
                     />
                     <span>kilometers</span>
+                    <span>=</span>
                     <span>₱</span>
                     <input
                       type="number"
