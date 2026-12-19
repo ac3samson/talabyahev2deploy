@@ -3,7 +3,13 @@ import { api } from '../api';
 import Modal from '../components/Modal';
 import PageState from '../components/PageState';
 
-const emptyFareForm = { routeId: '', from: '', to: '', fare: '', adminPassword: '' };
+const emptyRateForm = {
+  routeId: '',
+  firstKm: '10',
+  firstFare: '27',
+  succeedingPerKm: '2.7',
+  adminPassword: '',
+};
 const DISCOUNT_TYPES = ['Senior', 'PWD', 'Student'];
 
 function parseStopLabel(stop) {
@@ -40,7 +46,7 @@ export default function Fares() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState(emptyFareForm);
+  const [rateForm, setRateForm] = useState(emptyRateForm);
   const [showForm, setShowForm] = useState(false);
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [formError, setFormError] = useState('');
@@ -60,18 +66,18 @@ export default function Fares() {
   const stopsForRoute = (routeId, routeRows = routes) =>
     routeRows.find((r) => r.id === routeId)?.stops || [];
 
-  const buildFormFromRoutes = (routeRows, prev = emptyFareForm) => {
-    const routeId = prev.routeId || routeRows[0]?.id || '';
-    const stops = stopsForRoute(routeId, routeRows);
-    const from = stops.includes(prev.from) ? prev.from : stops[0] || '';
-    const toCandidates = stops.filter((stop) => stop !== from);
-    const to = toCandidates.includes(prev.to) ? prev.to : toCandidates[0] || '';
+  const buildRateForm = (routeRows, routeId, prev = emptyRateForm) => {
+    const id = routeId || prev.routeId || routeRows[0]?.id || '';
+    const route = routeRows.find((r) => r.id === id);
+    const settings = route?.fareSettings;
     return {
-      ...emptyFareForm,
-      routeId,
-      from,
-      to,
-      fare: prev.fare || '',
+      ...emptyRateForm,
+      routeId: id,
+      firstKm: settings ? String(settings.firstKm) : prev.firstKm || '10',
+      firstFare: settings ? String(settings.firstFare) : prev.firstFare || '27',
+      succeedingPerKm: settings
+        ? String(settings.succeedingPerKm)
+        : prev.succeedingPerKm || '2.7',
       adminPassword: '',
     };
   };
@@ -90,7 +96,7 @@ export default function Fares() {
       setRoutes(routeRows);
       setDiscountSettings(settingsRows);
       setSelectedRouteId((prev) => prev || routeRows[0]?.id || '');
-      setForm((prev) => buildFormFromRoutes(routeRows, prev));
+      setRateForm((prev) => buildRateForm(routeRows, prev.routeId || routeRows[0]?.id, prev));
       setError(null);
     } catch (err) {
       setError(err.message);
@@ -153,15 +159,9 @@ export default function Fares() {
           setSelectedRouteId((prev) =>
             routeRows.some((r) => r.id === prev) ? prev : routeRows[0]?.id || '',
           );
-          setForm((prev) => {
-            const stops = stopsForRoute(prev.routeId || routeRows[0]?.id || '', routeRows);
-            if (!stops.length) return prev;
-            const routeId = prev.routeId || routeRows[0]?.id || '';
-            const from = stops.includes(prev.from) ? prev.from : stops[0] || '';
-            const toCandidates = stops.filter((stop) => stop !== from);
-            const to = toCandidates.includes(prev.to) ? prev.to : toCandidates[0] || '';
-            return { ...prev, routeId, from, to };
-          });
+          setRateForm((prev) =>
+            buildRateForm(routeRows, prev.routeId || routeRows[0]?.id || '', prev),
+          );
         })
         .catch(() => {});
     };
@@ -196,12 +196,15 @@ export default function Fares() {
     };
   }, [activeCell]);
 
-  const formStops = useMemo(() => stopsForRoute(form.routeId), [routes, form.routeId]);
   const matrixStops = useMemo(
     () => stopsForRoute(selectedRouteId),
     [routes, selectedRouteId],
   );
   const rowStops = useMemo(() => [...matrixStops].reverse(), [matrixStops]);
+  const selectedRoute = useMemo(
+    () => routes.find((route) => route.id === selectedRouteId) || null,
+    [routes, selectedRouteId],
+  );
 
   const fareLookup = useMemo(() => {
     const map = new Map();
@@ -230,20 +233,7 @@ export default function Fares() {
     return map;
   }, [matrixStops]);
 
-  const setFormRoute = (routeId) => {
-    const stops = stopsForRoute(routeId);
-    const from = stops[0] || '';
-    const to = stops.find((stop) => stop !== from) || '';
-    setForm({
-      ...form,
-      routeId,
-      from,
-      to,
-    });
-    setFormError('');
-  };
-
-  const openAddForm = () => {
+  const openEditFareRates = () => {
     if (showForm) {
       setShowForm(false);
       setShowAdminPassword(false);
@@ -251,7 +241,7 @@ export default function Fares() {
       return;
     }
 
-    setForm(buildFormFromRoutes(routes, { ...emptyFareForm, routeId: selectedRouteId }));
+    setRateForm(buildRateForm(routes, selectedRouteId));
     setShowAdminPassword(false);
     setFormError('');
     setShowForm(true);
@@ -261,14 +251,7 @@ export default function Fares() {
       .list()
       .then((routeRows) => {
         setRoutes(routeRows);
-        setForm((prev) => {
-          const stops = stopsForRoute(prev.routeId || routeRows[0]?.id || '', routeRows);
-          const routeId = prev.routeId || routeRows[0]?.id || '';
-          const from = stops.includes(prev.from) ? prev.from : stops[0] || '';
-          const toCandidates = stops.filter((stop) => stop !== from);
-          const to = toCandidates.includes(prev.to) ? prev.to : toCandidates[0] || '';
-          return { ...prev, routeId, from, to };
-        });
+        setRateForm((prev) => buildRateForm(routeRows, prev.routeId || selectedRouteId, prev));
       })
       .catch(() => {});
   };
@@ -297,32 +280,41 @@ export default function Fares() {
     });
   };
 
-  const addFare = async (e) => {
+  const saveFareRates = async (e) => {
     e.preventDefault();
-    if (form.from === form.to) {
-      setFormError('From and To stops must be different');
+    if (!rateForm.routeId) {
+      setFormError('Select a route');
       return;
     }
     setSaving(true);
     setFormError('');
     try {
-      const created = await api.fares.create({
-        routeId: form.routeId,
-        from: form.from,
-        to: form.to,
-        fare: Number(form.fare),
-        adminPassword: form.adminPassword,
+      const result = await api.routes.updateFareSettings(rateForm.routeId, {
+        firstKm: Number(rateForm.firstKm),
+        firstFare: Number(rateForm.firstFare),
+        succeedingPerKm: Number(rateForm.succeedingPerKm),
+        adminPassword: rateForm.adminPassword,
       });
-      const { discountedFares: syncedDiscounted = [], ...createdFare } = created;
-      setFares((prev) => [...prev, createdFare]);
-      mergeDiscountedFares(syncedDiscounted);
-      setSelectedRouteId(form.routeId || selectedRouteId);
-      setForm(buildFormFromRoutes(routes, { ...emptyFareForm, routeId: form.routeId }));
+      if (result?.route) {
+        setRoutes((prev) =>
+          prev.map((route) => (route.id === result.route.id ? result.route : route)),
+        );
+      }
+      if (Array.isArray(result?.fares)) {
+        setFares((prev) => {
+          const others = prev.filter((fare) => fare.routeId !== rateForm.routeId);
+          return [...others, ...result.fares];
+        });
+      }
+      const discountedRows = await api.discountedFares.list();
+      setDiscountedFares(discountedRows);
+      setSelectedRouteId(rateForm.routeId);
       setShowAdminPassword(false);
       setShowForm(false);
+      setRateForm((prev) => ({ ...prev, adminPassword: '' }));
       setError(null);
     } catch (err) {
-      setFormError(err.message);
+      setFormError(err.message || 'Could not save fare settings');
     } finally {
       setSaving(false);
     }
@@ -547,8 +539,6 @@ export default function Fares() {
     );
   };
 
-  const sameStop = form.from && form.to && form.from === form.to;
-
   return (
     <div>
       <div className="page-header fare-page-header">
@@ -563,6 +553,17 @@ export default function Fares() {
           <div className="fare-matrix-toolbar">
             <div>
               <h3>Regular Fare</h3>
+              {selectedRoute?.fareSettings ? (
+                <p className="fare-matrix-subtitle">
+                  First {selectedRoute.fareSettings.firstKm} km = ₱
+                  {Number(selectedRoute.fareSettings.firstFare).toFixed(2)} · Succeeding km = +₱
+                  {Number(selectedRoute.fareSettings.succeedingPerKm).toFixed(2)} / km
+                </p>
+              ) : (
+                <p className="fare-matrix-subtitle">
+                  Set the per-route fare rule with Edit Fare to auto-fill this matrix.
+                </p>
+              )}
             </div>
             <div className="fare-matrix-toolbar-actions">
               {routes.length > 1 && (
@@ -572,6 +573,7 @@ export default function Fares() {
                   onChange={(e) => {
                     setSelectedRouteId(e.target.value);
                     setActiveCell(null);
+                    setRateForm((prev) => buildRateForm(routes, e.target.value, prev));
                   }}
                 >
                   {routes.map((route) => (
@@ -581,18 +583,27 @@ export default function Fares() {
                   ))}
                 </select>
               )}
-              <button type="button" className="btn-primary" onClick={openAddForm}>
+              <button type="button" className="btn-primary" onClick={openEditFareRates}>
                 {showForm ? 'Cancel' : 'Edit Fare'}
               </button>
             </div>
           </div>
 
           {showForm && (
-            <form onSubmit={addFare} style={{ marginBottom: '1.5rem', padding: '1rem', background: 'var(--gray-50)', borderRadius: '10px' }}>
+            <form
+              onSubmit={saveFareRates}
+              style={{ marginBottom: '1.5rem', padding: '1rem', background: 'var(--gray-50)', borderRadius: '10px' }}
+            >
               <div className="form-grid">
                 <div className="form-group">
                   <label>Route</label>
-                  <select value={form.routeId} onChange={(e) => setFormRoute(e.target.value)} required>
+                  <select
+                    value={rateForm.routeId}
+                    onChange={(e) =>
+                      setRateForm((prev) => buildRateForm(routes, e.target.value, prev))
+                    }
+                    required
+                  >
                     {routes.map((route) => (
                       <option key={route.id} value={route.id}>
                         {route.name}
@@ -601,55 +612,37 @@ export default function Fares() {
                   </select>
                 </div>
                 <div className="form-group">
-                  <label>From</label>
-                  <select
-                    value={form.from}
-                    onChange={(e) => {
-                      const from = e.target.value;
-                      const nextTo = form.to === from
-                        ? formStops.find((stop) => stop !== from) || ''
-                        : form.to;
-                      setForm({ ...form, from, to: nextTo });
-                      setFormError('');
-                    }}
+                  <label>First kilometers</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    value={rateForm.firstKm}
+                    onChange={(e) => setRateForm({ ...rateForm, firstKm: e.target.value })}
                     required
-                    disabled={!formStops.length}
-                  >
-                    {formStops.length === 0 && <option value="">No stops on this route</option>}
-                    {formStops.map((stop) => (
-                      <option key={`from-${stop}`} value={stop}>
-                        {stop}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
                 <div className="form-group">
-                  <label>To</label>
-                  <select
-                    value={form.to}
-                    onChange={(e) => {
-                      setForm({ ...form, to: e.target.value });
-                      setFormError('');
-                    }}
-                    required
-                    disabled={!formStops.length}
-                  >
-                    {formStops.length === 0 && <option value="">No stops on this route</option>}
-                    {formStops.map((stop) => (
-                      <option key={`to-${stop}`} value={stop}>
-                        {stop}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="form-group">
-                  <label>Fare (₱)</label>
+                  <label>Fare for first kilometers (₱)</label>
                   <input
                     type="number"
                     min="0"
                     step="0.01"
-                    value={form.fare}
-                    onChange={(e) => setForm({ ...form, fare: e.target.value })}
+                    value={rateForm.firstFare}
+                    onChange={(e) => setRateForm({ ...rateForm, firstFare: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Additional fare per succeeding km (₱)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={rateForm.succeedingPerKm}
+                    onChange={(e) =>
+                      setRateForm({ ...rateForm, succeedingPerKm: e.target.value })
+                    }
                     required
                   />
                 </div>
@@ -658,8 +651,10 @@ export default function Fares() {
                   <div className="password-field">
                     <input
                       type={showAdminPassword ? 'text' : 'password'}
-                      value={form.adminPassword}
-                      onChange={(e) => setForm({ ...form, adminPassword: e.target.value })}
+                      value={rateForm.adminPassword}
+                      onChange={(e) =>
+                        setRateForm({ ...rateForm, adminPassword: e.target.value })
+                      }
                       required
                     />
                     <button
@@ -673,15 +668,13 @@ export default function Fares() {
                   </div>
                 </div>
               </div>
-              {sameStop && <p className="login-error" style={{ marginTop: '0.75rem' }}>From and To stops must be different</p>}
-              {formError && !sameStop && <p className="login-error" style={{ marginTop: '0.75rem' }}>{formError}</p>}
-              <button
-                type="submit"
-                className="btn-secondary"
-                style={{ marginTop: '1rem' }}
-                disabled={saving || !formStops.length || sameStop}
-              >
-                {saving ? 'Saving…' : 'Save Fare'}
+              <p className="fare-matrix-subtitle" style={{ marginTop: '0.75rem' }}>
+                Saving recomputes all formula fares for this route. Cells you edited manually stay as
+                overrides.
+              </p>
+              {formError && <p className="login-error" style={{ marginTop: '0.75rem' }}>{formError}</p>}
+              <button type="submit" className="btn-secondary" style={{ marginTop: '1rem' }} disabled={saving}>
+                {saving ? 'Saving…' : 'Save & Compute Fares'}
               </button>
             </form>
           )}

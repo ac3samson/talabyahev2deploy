@@ -3,14 +3,122 @@ import { api } from '../api';
 import Modal from '../components/Modal';
 import PageState from '../components/PageState';
 
-const emptyRouteForm = { name: '', code: '', stops: '', distanceKm: '', adminPassword: '' };
+function parseStopDetails(stops = []) {
+  return (Array.isArray(stops) ? stops : []).map((entry) => {
+    if (entry && typeof entry === 'object' && entry.km != null) {
+      return { km: String(entry.km), name: entry.name || '' };
+    }
+    const label = String(entry || '').trim();
+    const kmMatch = label.match(/(\d+(?:\.\d+)?)\s*km/i);
+    const nameMatch = label.match(/\(\s*([^)]+?)\s*\)\s*$/);
+    return {
+      km: kmMatch ? kmMatch[1] : '',
+      name: nameMatch ? nameMatch[1].trim() : '',
+    };
+  });
+}
 
-function parseStops(value) {
-  if (Array.isArray(value)) return value.map((s) => String(s).trim()).filter(Boolean);
-  return String(value || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+const emptyStop = () => ({ km: '', name: '' });
+
+const emptyRouteForm = {
+  name: '',
+  code: '',
+  distanceKm: '',
+  stops: [emptyStop(), emptyStop()],
+  adminPassword: '',
+};
+
+function validateStops(stops, distanceKm) {
+  const total = Number(distanceKm);
+  if (!Number.isFinite(total) || total <= 0) {
+    return 'Total distance must be greater than 0';
+  }
+  if (!Array.isArray(stops) || stops.length < 2) {
+    return 'Add at least two stops (origin and destination)';
+  }
+  const kms = [];
+  for (const stop of stops) {
+    const km = Number(stop.km);
+    if (!Number.isFinite(km)) return 'Each stop needs a kilometer value';
+    if (km < 0) return 'Stop kilometers cannot be negative';
+    if (km > total) {
+      return `Stop at ${km} km exceeds the total distance of ${total} km`;
+    }
+    kms.push(km);
+  }
+  const sorted = [...kms].sort((a, b) => a - b);
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i] === sorted[i - 1]) {
+      return `Duplicate stop kilometer: ${sorted[i]} km`;
+    }
+  }
+  return '';
+}
+
+function StopListEditor({ stops, distanceKm, onChange, disabled = false }) {
+  const updateStop = (index, patch) => {
+    const next = stops.map((stop, i) => (i === index ? { ...stop, ...patch } : stop));
+    onChange(next);
+  };
+
+  const removeStop = (index) => {
+    if (stops.length <= 2) return;
+    onChange(stops.filter((_, i) => i !== index));
+  };
+
+  const addStop = () => onChange([...stops, emptyStop()]);
+
+  return (
+    <div className="stop-list-editor">
+      <div className="stop-list-header">
+        <label>Stops</label>
+        <button type="button" className="btn-ghost" onClick={addStop} disabled={disabled}>
+          + Add stop
+        </button>
+      </div>
+      <p className="stop-list-hint">
+        Enter each stop’s kilometer mark. Names are optional. Kilometers cannot exceed the total
+        distance{distanceKm !== '' && distanceKm != null ? ` (${distanceKm} km)` : ''}.
+      </p>
+      <div className="stop-list">
+        {stops.map((stop, index) => (
+          <div key={`stop-${index}`} className="stop-list-row">
+            <div className="form-group">
+              <label>Kilometer</label>
+              <input
+                type="number"
+                min="0"
+                step="0.1"
+                value={stop.km}
+                onChange={(e) => updateStop(index, { km: e.target.value })}
+                required
+                disabled={disabled}
+                placeholder="0"
+              />
+            </div>
+            <div className="form-group">
+              <label>Name (optional)</label>
+              <input
+                value={stop.name}
+                onChange={(e) => updateStop(index, { name: e.target.value })}
+                disabled={disabled}
+                placeholder="e.g. Cubao"
+              />
+            </div>
+            <button
+              type="button"
+              className="icon-btn icon-btn-danger stop-remove-btn"
+              aria-label={`Remove stop ${index + 1}`}
+              onClick={() => removeStop(index)}
+              disabled={disabled || stops.length <= 2}
+            >
+              <i className="fa-solid fa-trash-can" aria-hidden="true" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export default function RoutesPage() {
@@ -51,9 +159,9 @@ export default function RoutesPage() {
 
   const addRoute = async (e) => {
     e.preventDefault();
-    const stops = parseStops(form.stops);
-    if (stops.length < 2) {
-      setFormError('Enter at least two stops (origin and destination)');
+    const stopError = validateStops(form.stops, form.distanceKm);
+    if (stopError) {
+      setFormError(stopError);
       return;
     }
     setSaving(true);
@@ -62,8 +170,11 @@ export default function RoutesPage() {
       const created = await api.routes.create({
         name: form.name,
         code: form.code,
-        stops,
         distanceKm: Number(form.distanceKm),
+        stops: form.stops.map((stop) => ({
+          km: Number(stop.km),
+          name: stop.name.trim(),
+        })),
         adminPassword: form.adminPassword,
       });
       setRoutes((prev) => [...prev, created]);
@@ -80,10 +191,11 @@ export default function RoutesPage() {
   };
 
   const openEdit = (route) => {
+    const details = parseStopDetails(route.stops);
     setEditingRoute({
       ...route,
-      stops: route.stops.join(', '),
       distanceKm: route.distanceKm,
+      stops: details.length >= 2 ? details : [emptyStop(), emptyStop()],
     });
     setEditView('details');
     setEditAdminPassword('');
@@ -102,9 +214,9 @@ export default function RoutesPage() {
 
   const openSaveConfirm = (e) => {
     e.preventDefault();
-    const stops = parseStops(editingRoute?.stops);
-    if (stops.length < 2) {
-      setEditError('Enter at least two stops (origin and destination)');
+    const stopError = validateStops(editingRoute?.stops, editingRoute?.distanceKm);
+    if (stopError) {
+      setEditError(stopError);
       return;
     }
     setEditView('confirm-save');
@@ -123,22 +235,24 @@ export default function RoutesPage() {
 
   const saveRoute = async (e) => {
     e.preventDefault();
-    const stops = parseStops(editingRoute.stops);
-    if (stops.length < 2) {
-      setEditError('Enter at least two stops (origin and destination)');
+    const stopError = validateStops(editingRoute.stops, editingRoute.distanceKm);
+    if (stopError) {
+      setEditError(stopError);
       return;
     }
     setSaving(true);
     setEditError('');
     try {
-      const payload = {
+      const updated = await api.routes.update(editingRoute.id, {
         name: editingRoute.name,
         code: editingRoute.code,
-        stops,
         distanceKm: Number(editingRoute.distanceKm),
+        stops: editingRoute.stops.map((stop) => ({
+          km: Number(stop.km),
+          name: String(stop.name || '').trim(),
+        })),
         adminPassword: editAdminPassword,
-      };
-      const updated = await api.routes.update(editingRoute.id, payload);
+      });
       setRoutes((prev) => prev.map((route) => (route.id === updated.id ? updated : route)));
       setError(null);
       setSaving(false);
@@ -189,10 +303,21 @@ export default function RoutesPage() {
       <div className="page-header">
         <h2>Routes</h2>
       </div>
-      {!loading && error && <div className="page-state error" style={{ marginBottom: '1rem' }}>{error}</div>}
+      {!loading && error && (
+        <div className="page-state error" style={{ marginBottom: '1rem' }}>
+          {error}
+        </div>
+      )}
       <PageState loading={loading} error={loading ? error : null}>
         <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: '1rem',
+            }}
+          >
             <h3>Route List</h3>
             <button
               type="button"
@@ -207,20 +332,42 @@ export default function RoutesPage() {
               {showForm ? 'Cancel' : '+ Add Route'}
             </button>
           </div>
+
           {showForm && (
-            <form onSubmit={addRoute} style={{ marginBottom: '1.5rem', padding: '1rem', background: 'var(--gray-50)', borderRadius: '10px' }}>
+            <form
+              onSubmit={addRoute}
+              style={{ marginBottom: '1.5rem', padding: '1rem', background: 'var(--gray-50)', borderRadius: '10px' }}
+            >
               <div className="form-grid">
                 <div className="form-group">
                   <label>Route Name</label>
-                  <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+                  <input
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                    required
+                  />
                 </div>
                 <div className="form-group">
                   <label>Route Code</label>
-                  <input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} required />
+                  <input
+                    value={form.code}
+                    onChange={(e) => setForm({ ...form, code: e.target.value })}
+                    required
+                  />
                 </div>
                 <div className="form-group">
-                  <label>Distance (km)</label>
-                  <input type="number" value={form.distanceKm} onChange={(e) => setForm({ ...form, distanceKm: e.target.value })} required />
+                  <label>Total Distance (km)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    value={form.distanceKm}
+                    onChange={(e) => {
+                      setForm({ ...form, distanceKm: e.target.value });
+                      setFormError('');
+                    }}
+                    required
+                  />
                 </div>
                 <div className="form-group">
                   <label>Admin Password</label>
@@ -245,24 +392,26 @@ export default function RoutesPage() {
                   </div>
                 </div>
               </div>
-              <div className="form-group" style={{ marginTop: '1rem' }}>
-                <label>Stops (comma-separated)</label>
-                <input
-                  value={form.stops}
-                  onChange={(e) => {
-                    setForm({ ...form, stops: e.target.value });
+
+              <div style={{ marginTop: '1rem' }}>
+                <StopListEditor
+                  stops={form.stops}
+                  distanceKm={form.distanceKm}
+                  onChange={(stops) => {
+                    setForm({ ...form, stops });
                     setFormError('');
                   }}
-                  required
-                  placeholder="Terminal A, Terminal B"
+                  disabled={saving}
                 />
               </div>
+
               {formError && <p className="login-error" style={{ marginTop: '0.75rem' }}>{formError}</p>}
               <button type="submit" className="btn-secondary" style={{ marginTop: '1rem' }} disabled={saving}>
                 {saving ? 'Saving…' : 'Save Route'}
               </button>
             </form>
           )}
+
           <table className="table">
             <thead>
               <tr>
@@ -278,14 +427,24 @@ export default function RoutesPage() {
                 <tr key={r.id}>
                   <td>{r.code}</td>
                   <td>{r.name}</td>
-                  <td>{r.stops.join(' → ')}</td>
+                  <td>{(r.stops || []).join(' → ')}</td>
                   <td>{r.distanceKm} km</td>
                   <td className="table-actions">
                     <div className="table-action-group">
-                      <button type="button" className="icon-btn" aria-label={`Edit ${r.name}`} onClick={() => openEdit(r)}>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Edit ${r.name}`}
+                        onClick={() => openEdit(r)}
+                      >
                         <i className="fa-solid fa-pencil" aria-hidden="true" />
                       </button>
-                      <button type="button" className="icon-btn icon-btn-danger" aria-label={`Delete ${r.name}`} onClick={() => openDelete(r)}>
+                      <button
+                        type="button"
+                        className="icon-btn icon-btn-danger"
+                        aria-label={`Delete ${r.name}`}
+                        onClick={() => openDelete(r)}
+                      >
                         <i className="fa-solid fa-trash-can" aria-hidden="true" />
                       </button>
                     </div>
@@ -317,29 +476,28 @@ export default function RoutesPage() {
               />
             </div>
             <div className="form-group">
-              <label>Distance (km)</label>
+              <label>Total Distance (km)</label>
               <input
                 type="number"
                 min="0"
+                step="0.1"
                 value={editingRoute.distanceKm}
-                onChange={(e) => setEditingRoute({ ...editingRoute, distanceKm: e.target.value })}
-                required
-              />
-            </div>
-            <div className="form-group">
-              <label>Stops (comma-separated)</label>
-              <textarea
-                className="route-stops-textarea"
-                value={editingRoute.stops}
                 onChange={(e) => {
-                  setEditingRoute({ ...editingRoute, stops: e.target.value });
+                  setEditingRoute({ ...editingRoute, distanceKm: e.target.value });
                   setEditError('');
                 }}
                 required
-                rows={8}
-                placeholder="Terminal A, Terminal B"
               />
             </div>
+            <StopListEditor
+              stops={editingRoute.stops}
+              distanceKm={editingRoute.distanceKm}
+              onChange={(stops) => {
+                setEditingRoute({ ...editingRoute, stops });
+                setEditError('');
+              }}
+              disabled={saving}
+            />
             {editError && <p className="login-error">{editError}</p>}
             <div className="modal-actions">
               <button type="button" className="btn-ghost" onClick={closeEdit} disabled={saving}>
@@ -375,8 +533,6 @@ export default function RoutesPage() {
                   value={editAdminPassword}
                   onChange={(e) => setEditAdminPassword(e.target.value)}
                   required
-                  autoComplete="current-password"
-                  autoFocus
                 />
                 <button
                   type="button"
@@ -405,15 +561,14 @@ export default function RoutesPage() {
         <Modal title="Delete Route" onClose={closeDelete}>
           <form className="modal-form" onSubmit={confirmDeleteRoute}>
             <p className="confirm-copy">
-              Delete <strong>{deletingRoute.name}</strong> ({deletingRoute.code})? Enter the admin password to confirm.
+              Delete <strong>{deletingRoute.name}</strong> ({deletingRoute.code})? Enter the admin password to
+              confirm.
             </p>
             <div className="form-group">
-              <label htmlFor="delete-route-password">Password</label>
+              <label>Password</label>
               <div className="password-field">
                 <input
-                  id="delete-route-password"
                   type={showDeletePassword ? 'text' : 'password'}
-                  autoComplete="current-password"
                   value={deletePassword}
                   onChange={(e) => setDeletePassword(e.target.value)}
                   required

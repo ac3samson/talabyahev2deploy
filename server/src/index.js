@@ -34,6 +34,18 @@ async function start() {
   await pool.query(
     `ALTER TABLE tickets ADD COLUMN IF NOT EXISTS print_log TIMESTAMPTZ[] NOT NULL DEFAULT '{}'`,
   );
+  await pool.query(
+    `ALTER TABLE fares ADD COLUMN IF NOT EXISTS is_manual BOOLEAN NOT NULL DEFAULT FALSE`,
+  );
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS route_fare_settings (
+      route_id TEXT PRIMARY KEY REFERENCES routes(id) ON DELETE CASCADE,
+      first_km NUMERIC(10, 2) NOT NULL,
+      first_fare NUMERIC(10, 2) NOT NULL,
+      succeeding_per_km NUMERIC(10, 2) NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`TalaByahe API listening on http://127.0.0.1:${PORT}`);
   });

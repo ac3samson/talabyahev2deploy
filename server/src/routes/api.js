@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import { getHealth, query } from '../db.js';
 import {
+  computeFareFromRule,
+  normalizeStopEntries,
+  parseStopDetails,
+} from '../fareRules.js';
+import {
   mapBus,
   mapDiscountedFare,
   mapEmployee,
@@ -99,6 +104,144 @@ async function syncDiscountedForSegment(routeId, from, to, fare) {
     synced.push(mapDiscountedFare(inserted[0]));
   }
   return synced;
+}
+
+async function loadRouteFareSettings(routeId) {
+  const { rows } = await query(
+    `SELECT first_km, first_fare, succeeding_per_km
+     FROM route_fare_settings
+     WHERE route_id = $1`,
+    [routeId],
+  );
+  if (!rows[0]) return null;
+  return {
+    firstKm: Number(rows[0].first_km),
+    firstFare: Number(rows[0].first_fare),
+    succeedingPerKm: Number(rows[0].succeeding_per_km),
+  };
+}
+
+async function fetchMappedRoute(routeId) {
+  const { rows } = await query(
+    `SELECT r.id, r.name, r.code, r.stops, r.distance_km, r.status,
+            s.first_km, s.first_fare, s.succeeding_per_km
+     FROM routes r
+     LEFT JOIN route_fare_settings s ON s.route_id = r.id
+     WHERE r.id = $1 AND r.status <> 'Deleted'`,
+    [routeId],
+  );
+  return rows[0] ? mapRoute(rows[0]) : null;
+}
+
+function coerceRouteStopLabels(stops, distanceKm) {
+  const structured =
+    Array.isArray(stops) &&
+    stops.length > 0 &&
+    typeof stops[0] === 'object' &&
+    stops[0] != null &&
+    Object.prototype.hasOwnProperty.call(stops[0], 'km');
+
+  if (structured) {
+    return normalizeStopEntries(stops, distanceKm).map((entry) => entry.label);
+  }
+
+  const stopList = Array.isArray(stops)
+    ? stops.map((s) => String(s).trim()).filter(Boolean)
+    : String(stops || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+  if (stopList.length < 2) {
+    throw new Error('Add at least two stops (origin and destination)');
+  }
+  return stopList;
+}
+
+/** Rebuild formula fares for a route. Manual cell overrides are kept when preserveManual is true. */
+async function recomputeRouteFares(routeId, { preserveManual = true } = {}) {
+  const { rows: routeRows } = await query(
+    `SELECT id, stops FROM routes WHERE id = $1 AND status <> 'Deleted'`,
+    [routeId],
+  );
+  const route = routeRows[0];
+  if (!route) return [];
+
+  const settings = await loadRouteFareSettings(routeId);
+  if (!settings) return [];
+
+  const details = parseStopDetails(route.stops);
+  if (details.some((d) => d.km == null || !Number.isFinite(d.km))) {
+    const err = new Error('Route stops must include kilometer markers to compute fares');
+    err.status = 400;
+    throw err;
+  }
+
+  const wanted = new Set();
+  const results = [];
+
+  for (let i = 0; i < details.length; i += 1) {
+    for (let j = i + 1; j < details.length; j += 1) {
+      const from = details[i].label;
+      const to = details[j].label;
+      wanted.add(`${from}||${to}`);
+      const formulaFare = computeFareFromRule(
+        Math.abs(details[j].km - details[i].km),
+        settings,
+      );
+
+      const { rows: existing } = await query(
+        `SELECT id, route_id, from_stop, to_stop, fare, is_manual
+         FROM fares
+         WHERE route_id = $1
+           AND from_stop = $2
+           AND to_stop = $3
+           AND deleted_at IS NULL`,
+        [routeId, from, to],
+      );
+
+      if (existing[0]?.is_manual && preserveManual) {
+        await syncDiscountedForSegment(routeId, from, to, Number(existing[0].fare));
+        results.push(mapFare(existing[0]));
+        continue;
+      }
+
+      if (existing[0]) {
+        const { rows } = await query(
+          `UPDATE fares
+           SET fare = $2, is_manual = FALSE
+           WHERE id = $1
+           RETURNING id, route_id, from_stop, to_stop, fare, is_manual`,
+          [existing[0].id, formulaFare],
+        );
+        await syncDiscountedForSegment(routeId, from, to, formulaFare);
+        results.push(mapFare(rows[0]));
+      } else {
+        const { rows } = await query(
+          `INSERT INTO fares (route_id, from_stop, to_stop, fare, is_manual)
+           VALUES ($1, $2, $3, $4, FALSE)
+           RETURNING id, route_id, from_stop, to_stop, fare, is_manual`,
+          [routeId, from, to, formulaFare],
+        );
+        await syncDiscountedForSegment(routeId, from, to, formulaFare);
+        results.push(mapFare(rows[0]));
+      }
+    }
+  }
+
+  const { rows: activeFares } = await query(
+    `SELECT id, from_stop, to_stop
+     FROM fares
+     WHERE route_id = $1 AND deleted_at IS NULL`,
+    [routeId],
+  );
+  for (const row of activeFares) {
+    if (!wanted.has(`${row.from_stop}||${row.to_stop}`)) {
+      await query(`UPDATE fares SET deleted_at = NOW() WHERE id = $1`, [row.id]);
+      await softDeleteDiscountedSegment(routeId, row.from_stop, row.to_stop);
+    }
+  }
+
+  return results;
 }
 
 /** Conductor shows Active in admin while the mobile app is open and heartbeating. */
@@ -531,10 +674,12 @@ router.get(
   '/routes',
   asyncHandler(async (_req, res) => {
     const { rows } = await query(
-      `SELECT id, name, code, stops, distance_km, status
-       FROM routes
-       WHERE status <> 'Deleted'
-       ORDER BY id`,
+      `SELECT r.id, r.name, r.code, r.stops, r.distance_km, r.status,
+              s.first_km, s.first_fare, s.succeeding_per_km
+       FROM routes r
+       LEFT JOIN route_fare_settings s ON s.route_id = r.id
+       WHERE r.status <> 'Deleted'
+       ORDER BY r.id`,
     );
     res.json(rows.map(mapRoute));
   }),
@@ -550,14 +695,12 @@ router.post(
     if (!name?.trim() || !code?.trim()) {
       return res.status(400).json({ error: 'Name and code are required' });
     }
-    const stopList = Array.isArray(stops)
-      ? stops.map((s) => String(s).trim()).filter(Boolean)
-      : String(stops || '')
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-    if (stopList.length < 2) {
-      return res.status(400).json({ error: 'Enter at least two stops (origin and destination)' });
+
+    let stopList;
+    try {
+      stopList = coerceRouteStopLabels(stops, distanceKm);
+    } catch (err) {
+      return res.status(400).json({ error: err.message || 'Invalid stops' });
     }
 
     const { rows: next } = await query(`
@@ -572,7 +715,7 @@ router.post(
        RETURNING id, name, code, stops, distance_km, status`,
       [next[0].id, name.trim(), code.trim(), JSON.stringify(stopList), Number(distanceKm) || 0, status],
     );
-    res.status(201).json(mapRoute(rows[0]));
+    res.status(201).json(await fetchMappedRoute(rows[0].id));
   }),
 );
 
@@ -583,17 +726,22 @@ router.put(
     if (!isAdminPassword(adminPassword)) {
       return res.status(401).json({ error: 'Incorrect admin password' });
     }
-    const stopList =
-      stops == null
-        ? null
-        : Array.isArray(stops)
-          ? stops.map((s) => String(s).trim()).filter(Boolean)
-          : String(stops)
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean);
-    if (stopList && stopList.length < 2) {
-      return res.status(400).json({ error: 'Enter at least two stops (origin and destination)' });
+
+    const { rows: currentRows } = await query(
+      `SELECT id, distance_km FROM routes WHERE id = $1 AND status <> 'Deleted'`,
+      [req.params.id],
+    );
+    if (!currentRows[0]) return res.status(404).json({ error: 'Route not found' });
+
+    let stopList = null;
+    if (stops != null) {
+      try {
+        const total =
+          distanceKm == null ? Number(currentRows[0].distance_km) : Number(distanceKm);
+        stopList = coerceRouteStopLabels(stops, total);
+      } catch (err) {
+        return res.status(400).json({ error: err.message || 'Invalid stops' });
+      }
     }
 
     const { rows } = await query(
@@ -603,7 +751,7 @@ router.put(
            stops = COALESCE($4::jsonb, stops),
            distance_km = COALESCE($5, distance_km)
        WHERE id = $1 AND status <> 'Deleted'
-       RETURNING id, name, code, stops, distance_km, status`,
+       RETURNING id`,
       [
         req.params.id,
         name ?? null,
@@ -613,7 +761,71 @@ router.put(
       ],
     );
     if (!rows[0]) return res.status(404).json({ error: 'Route not found' });
-    res.json(mapRoute(rows[0]));
+
+    // If this route already has fare rules, rebuild the matrix for the new stops.
+    if (stopList) {
+      try {
+        await recomputeRouteFares(req.params.id, { preserveManual: true });
+      } catch (err) {
+        if (err?.status === 400) {
+          return res.status(400).json({ error: err.message });
+        }
+        throw err;
+      }
+    }
+
+    res.json(await fetchMappedRoute(req.params.id));
+  }),
+);
+
+router.put(
+  '/routes/:id/fare-settings',
+  asyncHandler(async (req, res) => {
+    const { firstKm, firstFare, succeedingPerKm, adminPassword } = req.body ?? {};
+    if (!isAdminPassword(adminPassword)) {
+      return res.status(401).json({ error: 'Incorrect admin password' });
+    }
+
+    const firstKmN = Number(firstKm);
+    const firstFareN = Number(firstFare);
+    const succeedingN = Number(succeedingPerKm);
+    if (![firstKmN, firstFareN, succeedingN].every(Number.isFinite)) {
+      return res.status(400).json({ error: 'firstKm, firstFare, and succeedingPerKm are required' });
+    }
+    if (firstKmN < 0 || firstFareN < 0 || succeedingN < 0) {
+      return res.status(400).json({ error: 'Fare settings cannot be negative' });
+    }
+
+    const route = await fetchMappedRoute(req.params.id);
+    if (!route) return res.status(404).json({ error: 'Route not found' });
+
+    await query(
+      `INSERT INTO route_fare_settings (route_id, first_km, first_fare, succeeding_per_km, updated_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       ON CONFLICT (route_id)
+       DO UPDATE SET
+         first_km = EXCLUDED.first_km,
+         first_fare = EXCLUDED.first_fare,
+         succeeding_per_km = EXCLUDED.succeeding_per_km,
+         updated_at = NOW()`,
+      [req.params.id, firstKmN, firstFareN, succeedingN],
+    );
+
+    let fares;
+    try {
+      // Saving rate rules rebuilds formula cells; manually edited cells stay.
+      fares = await recomputeRouteFares(req.params.id, { preserveManual: true });
+    } catch (err) {
+      if (err?.status === 400) {
+        return res.status(400).json({ error: err.message });
+      }
+      throw err;
+    }
+
+    res.json({
+      route: await fetchMappedRoute(req.params.id),
+      fares,
+    });
   }),
 );
 
@@ -655,7 +867,7 @@ router.get(
   '/fares',
   asyncHandler(async (_req, res) => {
     const { rows } = await query(
-      `SELECT f.id, f.route_id, f.from_stop, f.to_stop, f.fare
+      `SELECT f.id, f.route_id, f.from_stop, f.to_stop, f.fare, f.is_manual
        FROM fares f
        JOIN routes r ON r.id = f.route_id
        WHERE r.status <> 'Deleted'
@@ -691,9 +903,9 @@ router.post(
     }
     try {
       const { rows } = await query(
-        `INSERT INTO fares (route_id, from_stop, to_stop, fare)
-         VALUES ($1, $2, $3, $4)
-         RETURNING id, route_id, from_stop, to_stop, fare`,
+        `INSERT INTO fares (route_id, from_stop, to_stop, fare, is_manual)
+         VALUES ($1, $2, $3, $4, TRUE)
+         RETURNING id, route_id, from_stop, to_stop, fare, is_manual`,
         [routeId, from, to, Number(fare)],
       );
       const created = mapFare(rows[0]);
@@ -722,7 +934,7 @@ router.put(
     }
 
     const { rows: existingRows } = await query(
-      `SELECT id, route_id, from_stop, to_stop, fare
+      `SELECT id, route_id, from_stop, to_stop, fare, is_manual
        FROM fares
        WHERE id = $1
          AND deleted_at IS NULL
@@ -732,15 +944,17 @@ router.put(
     if (!existingRows[0]) return res.status(404).json({ error: 'Fare not found' });
     const previous = mapFare(existingRows[0]);
 
+    // A single-cell edit becomes a manual override and no longer follows the route formula.
     const { rows } = await query(
       `UPDATE fares
        SET route_id = COALESCE($2, route_id),
            from_stop = COALESCE($3, from_stop),
            to_stop = COALESCE($4, to_stop),
-           fare = COALESCE($5, fare)
+           fare = COALESCE($5, fare),
+           is_manual = TRUE
        WHERE id = $1
          AND deleted_at IS NULL
-       RETURNING id, route_id, from_stop, to_stop, fare`,
+       RETURNING id, route_id, from_stop, to_stop, fare, is_manual`,
       [req.params.id, routeId ?? null, from ?? null, to ?? null, fare == null ? null : Number(fare)],
     );
     if (!rows[0]) return res.status(404).json({ error: 'Fare not found' });

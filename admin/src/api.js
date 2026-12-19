@@ -51,6 +51,11 @@ export const api = {
     list: () => request('/routes'),
     create: (body) => request('/routes', { method: 'POST', body: JSON.stringify(body) }),
     update: (id, body) => request(`/routes/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+    updateFareSettings: (id, body) =>
+      request(`/routes/${encodeURIComponent(id)}/fare-settings`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
     remove: (id, password) =>
       request(`/routes/${id}`, { method: 'DELETE', body: JSON.stringify({ password }) }),
   },

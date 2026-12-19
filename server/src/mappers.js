@@ -9,13 +9,27 @@ export function mapEmployee(row) {
 }
 
 export function mapRoute(row) {
+  const stops = row.stops || [];
   return {
     id: row.id,
     name: row.name,
     code: row.code,
-    stops: row.stops,
+    stops,
     distanceKm: Number(row.distance_km),
     status: row.status,
+    fareSettings: row.fare_settings
+      ? {
+          firstKm: Number(row.fare_settings.first_km),
+          firstFare: Number(row.fare_settings.first_fare),
+          succeedingPerKm: Number(row.fare_settings.succeeding_per_km),
+        }
+      : row.first_km != null
+        ? {
+            firstKm: Number(row.first_km),
+            firstFare: Number(row.first_fare),
+            succeedingPerKm: Number(row.succeeding_per_km),
+          }
+        : null,
   };
 }
 
@@ -26,6 +40,7 @@ export function mapFare(row) {
     from: row.from_stop,
     to: row.to_stop,
     fare: Number(row.fare),
+    isManual: Boolean(row.is_manual),
   };
 }
 

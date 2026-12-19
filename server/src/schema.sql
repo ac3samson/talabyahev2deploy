@@ -71,10 +71,19 @@ CREATE TABLE IF NOT EXISTS fares (
 );
 
 ALTER TABLE fares ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE fares ADD COLUMN IF NOT EXISTS is_manual BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE fares DROP CONSTRAINT IF EXISTS fares_route_id_from_stop_to_stop_key;
 CREATE UNIQUE INDEX IF NOT EXISTS fares_active_unique
   ON fares (route_id, from_stop, to_stop)
   WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS route_fare_settings (
+  route_id TEXT PRIMARY KEY REFERENCES routes(id) ON DELETE CASCADE,
+  first_km NUMERIC(10, 2) NOT NULL,
+  first_fare NUMERIC(10, 2) NOT NULL,
+  succeeding_per_km NUMERIC(10, 2) NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 CREATE TABLE IF NOT EXISTS discounted_fares (
   id SERIAL PRIMARY KEY,
