@@ -586,7 +586,6 @@ export default function Employees() {
                   onChange={(e) => setEditPassword(e.target.value)}
                   required
                   minLength={4}
-                  placeholder="Enter new password"
                 />
                 <button
                   type="button"
@@ -606,7 +605,6 @@ export default function Employees() {
                   value={editAdminPassword}
                   onChange={(e) => setEditAdminPassword(e.target.value)}
                   required
-                  placeholder="Enter admin password to confirm"
                 />
                 <button
                   type="button"

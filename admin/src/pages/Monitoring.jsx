@@ -412,7 +412,6 @@ export default function Monitoring() {
                           setAddBusForm({ ...addBusForm, id: e.target.value });
                           setAddBusError('');
                         }}
-                        placeholder="e.g. BUS-102"
                         required
                       />
                     </div>
@@ -425,7 +424,6 @@ export default function Monitoring() {
                           setAddBusForm({ ...addBusForm, plate: e.target.value });
                           setAddBusError('');
                         }}
-                        placeholder="e.g. ABC 1234"
                         required
                       />
                     </div>
